@@ -200,6 +200,13 @@ async function refreshButtonState() {
   if (copyCheck) copyCheck.style.display = matched ? 'inline' : 'none';
 }
 
+// The collectors' sentinels are keys, not sentences; these are the sentences.
+const SOURCE_ERROR_KEYS = {
+  [TRANSCRIPT_UNAVAILABLE]: 'statusNoTranscript',
+  [TRANSCRIPT_PANEL_BLOCKED]: 'statusTranscriptBlocked',
+  [COMMENTS_NOT_FOUND]: 'statusCommentsNotFound',
+};
+
 // Runs the collectors the current contentSource asks for. The transcript is
 // collected first: it opens a side panel, whereas comment collection scrolls
 // the page, and doing it the other way round would fight over scroll position.
@@ -217,6 +224,8 @@ async function collectSources(settings, lang, checkActive) {
   let transcript = null;
   let transcriptUnavailable = false;
   let commentsUnavailable = false;
+  // What to tell the user about each failed source if nothing at all comes back.
+  const failures = [];
 
   if (wantTranscript) {
     setStatus(t(lang, 'statusCollectingTranscript'), false);
@@ -232,11 +241,12 @@ async function collectSources(settings, lang, checkActive) {
       const noTranscript =
         err?.message === TRANSCRIPT_UNAVAILABLE || err?.message === TRANSCRIPT_PANEL_BLOCKED;
       if (!noTranscript || !wantComments) throw err;
-      // 'both' mode: carry on with comments alone. The specific reason only
-      // reaches the console here — the status line reports the successful copy,
-      // and turning that into an error would be wrong.
+      // 'both' mode: carry on with comments alone. If they do turn up, the
+      // status line reports the successful copy and the specific reason stays in
+      // the console; if they don't, the user needs to see it.
       console.warn('[yt-llm] continuing without a transcript:', err.message);
       transcriptUnavailable = true;
+      failures.push(SOURCE_ERROR_KEYS[err.message]);
     }
   }
 
@@ -254,13 +264,16 @@ async function collectSources(settings, lang, checkActive) {
       comments = filterComments(rawComments, settings);
     } catch (err) {
       const aborted = err?.message === VIDEO_CHANGED || err?.message === CONTEXT_INVALIDATED;
-      if (aborted || !transcript) throw err;
+      const nothingElse = !transcript && !(transcriptUnavailable && SOURCE_ERROR_KEYS[err?.message]);
+      if (aborted || nothingElse) throw err;
       console.warn('[yt-llm] continuing without comments:', err?.message);
       commentsUnavailable = true;
+      failures.push(SOURCE_ERROR_KEYS[err?.message]);
     }
+    if (comments.length === 0 && !commentsUnavailable) failures.push('statusNoComments');
   }
 
-  return { transcript, comments, transcriptUnavailable, commentsUnavailable };
+  return { transcript, comments, transcriptUnavailable, commentsUnavailable, failures };
 }
 
 // Which template to use and what to tell the user, based on what actually came
@@ -328,15 +341,8 @@ function reportCopyError(err, videoId) {
   }
 
   console.error('[yt-llm] collect failed', err);
-  // The collectors' sentinels are keys, not sentences — reaching here means
-  // nothing else was collected either, so translate them for the user.
-  const ERROR_KEYS = {
-    [TRANSCRIPT_UNAVAILABLE]: 'statusNoTranscript',
-    [TRANSCRIPT_PANEL_BLOCKED]: 'statusTranscriptBlocked',
-    [COMMENTS_NOT_FOUND]: 'statusCommentsNotFound',
-  };
-  const message = ERROR_KEYS[err?.message]
-    ? t(uiLanguage, ERROR_KEYS[err.message])
+  const message = SOURCE_ERROR_KEYS[err?.message]
+    ? t(uiLanguage, SOURCE_ERROR_KEYS[err.message])
     : err?.message || t(uiLanguage, 'statusErrorGeneric');
   return reportFailure(message);
 }
@@ -370,9 +376,10 @@ async function runCopy(videoId) {
     checkActive();
 
     if (!parts.transcript && parts.comments.length === 0) {
-      return await reportFailure(
-        t(lang, settings.contentSource === 'transcript' ? 'statusNoTranscript' : 'statusNoComments')
-      );
+      // One sentence per requested source: naming only the comments would hide
+      // that the transcript was tried too, and why it failed.
+      const reasons = parts.failures.map((key) => t(lang, key).replace(/\.$/, ''));
+      return await reportFailure(reasons.join('. '));
     }
 
     const { source, what } = describeCollected(parts, lang);

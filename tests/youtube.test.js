@@ -492,3 +492,33 @@ test('the Copy → LLM button follows the favourite', () => {
   choose('');
   assert.equal(page.openButton.style.display, 'none');
 });
+
+test('a video without comments still gets its transcript copied', async () => {
+  const page = setup();
+  page.run('collectComments = async () => []');
+  assert.equal((await page.copy()).ok, true);
+  assert.match(page.copied[0], /spoken words/);
+});
+
+test('when both sources fail, both reasons are reported', async () => {
+  for (const [transcriptError, transcriptKey] of [
+    ['TRANSCRIPT_UNAVAILABLE', 'statusNoTranscript'],
+    ['TRANSCRIPT_PANEL_BLOCKED', 'statusTranscriptBlocked'],
+  ]) {
+    for (const [comments, commentsKey] of [
+      ['return []', 'statusNoComments'],
+      ['throw new Error(COMMENTS_NOT_FOUND)', 'statusCommentsNotFound'],
+    ]) {
+      const page = setup();
+      page.run(`collectTranscript = async () => { throw new Error(${transcriptError}); }`);
+      page.run(`collectComments = async () => { ${comments}; }`);
+      const { ok, reason } = await page.copy();
+      assert.equal(ok, false);
+      for (const key of [transcriptKey, commentsKey]) {
+        const sentence = page.run(`t("en", "${key}")`).replace(/\.$/, '');
+        assert.ok(reason.includes(sentence), `${reason} lacks ${key}`);
+      }
+      assert.deepEqual(page.copied, []);
+    }
+  }
+});
