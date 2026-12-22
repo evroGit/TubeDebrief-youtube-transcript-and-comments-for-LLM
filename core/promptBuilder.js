@@ -5,13 +5,17 @@
 // not instructional. Label words ("Video:", "Link:", etc.) live inside the
 // per-language template itself (see core/i18n.js), not in this logic.
 
-// Replacements are functions because a replacement string has its own syntax:
-// "$$" or "$&" in a video title would be interpreted instead of inserted.
+// The replacement is a function because a replacement string has its own syntax:
+// "$$" or "$&" in a video title would be interpreted instead of inserted. All
+// placeholders are filled in one pass, so one that happens to be part of a title
+// is left as it is.
 function fillPromptTemplate(template, comments, videoInfo) {
-  return template
-    .replaceAll('{{videoTitle}}', () => videoInfo?.title || '')
-    .replaceAll('{{videoUrl}}', () => videoInfo?.url || '')
-    .replaceAll('{{count}}', () => String(comments.length));
+  const values = {
+    videoTitle: videoInfo?.title || '',
+    videoUrl: videoInfo?.url || '',
+    count: String(comments.length),
+  };
+  return template.replace(/\{\{(videoTitle|videoUrl|count)\}\}/g, (_match, name) => values[name]);
 }
 
 function formatTimestamp(seconds) {

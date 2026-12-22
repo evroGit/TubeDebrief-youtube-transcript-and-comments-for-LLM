@@ -71,6 +71,11 @@ test('a transcript within the limit is left alone', () => {
   assert.equal(text, '## Intro\nhello there');
 });
 
+test('placeholders inside a title are not expanded', () => {
+  const info = { title: 'About {{videoUrl}} and {{count}}', url: 'URL' };
+  assert.equal(fillPromptTemplate('{{videoTitle}} {{videoUrl}}', [1], info), `${info.title} URL`);
+});
+
 test('$ sequences in values reach the prompt literally', () => {
   const title = "How I made $$$ — $& $` $' $1";
   const url = 'https://www.youtube.com/watch?v=a$$b$&';

@@ -136,7 +136,7 @@ Tests run with `node --test` from the repository root (Node 22+, no dependencies
 | `activeTab`, `scripting` | letting the popup's Copy button run the pipeline in the active YouTube tab |
 | `offscreen`, `clipboardWrite` | writing to the clipboard from an offscreen document, which — unlike a tab or the popup — has no "document must be focused" requirement |
 | `host_permissions` for `youtube.com` | injecting the Copy/Open buttons and reading comments and the transcript |
-| `host_permissions` for the four LLM sites | the experimental auto-paste content script. Remove a site here and its Open button still opens the tab — only auto-paste stops |
+| `host_permissions` for the five LLM sites | the experimental auto-paste content script. Remove a site here and its Open button still opens the tab — only auto-paste stops |
 
 No `tabs` permission, no remote code, and no network requests of the extension's own: everything it reads is already in the page.
 

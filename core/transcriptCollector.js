@@ -4,7 +4,7 @@
 //
 // Depends on createPause() from core/commentCollector.js, which the manifest loads
 // first (classic scripts sharing one global scope, same as storage.js relying
-// on i18n.js).
+// on i18n.js), and on extractVideoId() from core/storage.js.
 
 // This video has no transcript to read at all — no panel, no control for one.
 const TRANSCRIPT_UNAVAILABLE = 'transcript-unavailable';
@@ -142,6 +142,40 @@ function extractSegment(element) {
   return { text, seconds: stamp ? parseTimestamp(stamp) : null, chapter: findChapterTitle(element) };
 }
 
+// YouTube reuses the panel across in-page navigation, so the previous video's
+// segments can still be in it when the next Copy starts. Nothing in the markup
+// says which video a segment belongs to, so what was on screen when the user
+// left a video is remembered here: { videoId, keys }.
+let leftBehind = null;
+
+function segmentKey(segment) {
+  return `${segment.seconds}|${segment.text}`;
+}
+
+function isSameTranscript(segments, keys) {
+  return segments.every((segment) => keys.has(segmentKey(segment)));
+}
+
+// Called when a navigation starts, while the page still shows `videoId`.
+function rememberTranscriptOwner(videoId) {
+  const segments = readRenderedSegments();
+  if (segments.length === 0) return;
+  // Still the leftovers of an earlier video: they keep their original owner.
+  if (leftBehind && isSameTranscript(segments, leftBehind.keys)) return;
+  leftBehind = { videoId, keys: new Set(segments.map(segmentKey)) };
+}
+
+// Leftovers of another video count as "nothing rendered yet", so the caller
+// opens the panel and waits for the current video's segments to replace them.
+function readTranscriptSegments() {
+  const segments = readRenderedSegments();
+  const stale =
+    leftBehind &&
+    leftBehind.videoId !== extractVideoId(location.href) &&
+    isSameTranscript(segments, leftBehind.keys);
+  return stale ? [] : segments;
+}
+
 // Segment generations are not mixed: the first spelling that matches anything
 // wins, so a stray leftover element of the other generation can't interleave
 // duplicate or empty lines into the transcript.
@@ -150,7 +184,7 @@ function extractSegment(element) {
 // holds nothing, the document is searched too rather than reporting an empty
 // transcript. The tags searched are YouTube's own custom elements, so widening
 // the search cannot pick up a neighbouring extension's markup.
-function readTranscriptSegments() {
+function readRenderedSegments() {
   const panel = getTranscriptPanel();
 
   for (const root of panel ? [panel, document] : [document]) {
@@ -343,7 +377,7 @@ async function loadAllSegments(onProgress, pause) {
   const collected = new Map();
   const absorbVisible = () => {
     for (const segment of readTranscriptSegments()) {
-      collected.set(`${segment.seconds}|${segment.text}`, segment);
+      collected.set(segmentKey(segment), segment);
     }
     return collected.size;
   };

@@ -306,3 +306,55 @@ test('the title is read only once the page shows the requested video', async () 
   assert.equal((await page.copy()).ok, true);
   assert.match(page.copied[0], /Video A/);
 });
+
+test('the previous video\'s status is cleared on navigation, the abort notice is not', async () => {
+  const page = setup();
+  await page.copy();
+  page.listeners['yt-navigate-finish']();
+  assert.match(page.status.textContent, /^Done/, 'same video');
+  page.navigate('B');
+  page.listeners['yt-navigate-finish']();
+  assert.equal(page.status.textContent, '');
+
+  const hold = page.holdComments();
+  const running = page.copy();
+  await hold.reached;
+  page.navigate('C');
+  hold.release();
+  const { reason } = await running;
+  page.listeners['yt-navigate-finish']();
+  assert.equal(page.status.textContent, reason);
+});
+
+test('Open in a tab that outlived its extension asks for a reload', async () => {
+  const page = setup();
+  await new Promise(setImmediate);
+  page.chrome.runtime = undefined;
+  page.chrome.storage = undefined;
+  await page.run('onOpenClick("claude")');
+  assert.equal(page.status.textContent, page.run('t("en", "statusExtensionReloaded")'));
+});
+
+test('segments left over from the previous video are not read as the new one\'s', () => {
+  const page = setup();
+  const show = page.run('(lines) => { readRenderedSegments = () => lines; }');
+  const read = () => page.run('readTranscriptSegments()').map((s) => s.text).join();
+  const go = (id) => {
+    page.listeners['yt-navigate-start']();
+    page.navigate(id);
+    page.listeners['yt-navigate-finish']();
+  };
+
+  show([{ text: 'from A', seconds: 0 }]);
+  assert.equal(read(), 'from A');
+  go('B');
+  assert.equal(read(), '');
+  go(null);
+  go('C');
+  assert.equal(read(), '', 'still the leftovers of A');
+  go('A');
+  assert.equal(read(), 'from A', 'back on the video they belong to');
+  go('B');
+  show([{ text: 'from B', seconds: 0 }]);
+  assert.equal(read(), 'from B');
+});

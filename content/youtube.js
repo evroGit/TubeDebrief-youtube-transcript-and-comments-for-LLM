@@ -32,6 +32,13 @@ let uiLanguage = DEFAULT_UI_LANGUAGE;
 // The Copy run in progress, as { videoId, promise }, or null.
 let currentRun = null;
 
+// The video the status line was last written for.
+let statusVideoId = null;
+
+// The last video that was on screen. Tracked rather than read from the URL when
+// a navigation starts: on Back/Forward the URL has already changed by then.
+let shownVideoId = null;
+
 // null anywhere but on a watch page, so leaving it counts as a video change.
 function currentVideoId() {
   return location.pathname === '/watch' ? extractVideoId(location.href) : null;
@@ -50,6 +57,7 @@ function getVideoInfo() {
 function setStatus(text, isError) {
   const status = document.getElementById(STATUS_ID);
   if (!status) return;
+  statusVideoId = currentVideoId();
   status.textContent = text;
   status.style.color = isError ? '#e33' : '#3aa757';
 }
@@ -393,6 +401,15 @@ async function onCopyClick() {
 }
 
 async function onOpenClick(targetKey) {
+  try {
+    await openTarget(targetKey);
+  } catch (err) {
+    console.error('[yt-llm] open failed', err);
+    setStatus(t(uiLanguage, isContextInvalidated(err) ? 'statusExtensionReloaded' : 'statusErrorGeneric'), true);
+  }
+}
+
+async function openTarget(targetKey) {
   const settings = await getSettings();
   const lang = settings.uiLanguage;
   const result = await openLLMTarget(targetKey, location.href);
@@ -445,18 +462,31 @@ const observer = new MutationObserver(() => {
 });
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
+// The panel still holds the video being left at this point, which is the only
+// moment its transcript can be told apart from the next one's.
+document.addEventListener('yt-navigate-start', () => {
+  if (shownVideoId) rememberTranscriptOwner(shownVideoId);
+});
+
 // yt-navigate-finish fires once per actual video change (not per DOM
 // mutation), so it's the right place to force a re-check: the wrapper may
 // already exist (YouTube reused the anchor across the navigation), which
 // would make mountButton() a no-op that skips its internal refresh above.
 document.addEventListener('yt-navigate-finish', () => {
   if (location.pathname === '/watch') {
+    shownVideoId = currentVideoId();
+    // The wrapper may have been carried over with the previous video's "Done".
+    // A status already written for the new video (an aborted run, a new Copy) stays.
+    if (statusVideoId !== shownVideoId) setStatus('', false);
     mountButton().then(refreshButtonState);
     sendProgress('clear');
   }
 });
 
-if (location.pathname === '/watch') mountButton().then(refreshButtonState);
+if (location.pathname === '/watch') {
+  shownVideoId = currentVideoId();
+  mountButton().then(refreshButtonState);
+}
 
 // A tab opened on another page mounts nothing yet, but may already have to
 // answer the popup in the user's language.

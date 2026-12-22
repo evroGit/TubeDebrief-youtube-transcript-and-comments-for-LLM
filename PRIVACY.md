@@ -95,4 +95,5 @@ updated accordingly.
 
 ## Contact
 
-Questions about this policy: **<CONTACT EMAIL>**
+Questions about this policy: open an issue at
+<https://github.com/evroGit/TubeDebrief-youtube-transcript-and-comments-for-LLM/issues>
