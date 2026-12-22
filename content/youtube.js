@@ -10,10 +10,37 @@ const STATUS_ID = 'yt-llm-copy-status';
 const OPEN_TARGETS = ['chatgpt', 'claude', 'gemini', 'perplexity', 'deepseek'];
 const OPEN_BUTTON_CLASS = 'yt-llm-open-button';
 
+// The script is loaded on every YouTube page, and YouTube keeps the previous
+// page's DOM around (hidden) after an in-page navigation. Generic names such as
+// ytd-menu-renderer#menu or #title also exist on video cards and playlists
+// there, so everything is looked up inside the watch page only.
+const WATCH_ROOT = ':is(ytd-watch-flexy, ytd-watch-grid, ytd-watch-metadata)';
+
+// Reasons to abandon a run midway. Unlike a failed source, these are never
+// softened into a partial result.
+const VIDEO_CHANGED = 'video-changed';
+const CONTEXT_INVALIDATED = 'context-invalidated';
+
+const ABORT_NOTICE_MS = 8000;
+
 let mounting = false;
 
+// Kept outside of storage because it is needed exactly when storage is gone:
+// to report an invalidated extension context.
+let uiLanguage = DEFAULT_UI_LANGUAGE;
+
+// The Copy run in progress, as { videoId, promise }, or null.
+let currentRun = null;
+
+// null anywhere but on a watch page, so leaving it counts as a video change.
+function currentVideoId() {
+  return location.pathname === '/watch' ? extractVideoId(location.href) : null;
+}
+
 function getVideoInfo() {
-  const titleNode = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, #title h1');
+  const titleNode = document.querySelector(
+    `h1.ytd-watch-metadata yt-formatted-string, ${WATCH_ROOT} #title h1`
+  );
   return {
     title: titleNode?.textContent?.trim() || document.title,
     url: location.href,
@@ -25,6 +52,32 @@ function setStatus(text, isError) {
   if (!status) return;
   status.textContent = text;
   status.style.color = isError ? '#e33' : '#3aa757';
+}
+
+// For a message about a video that is no longer on screen: it has to be seen,
+// but must not stay behind as if it described the new one.
+function setTemporaryStatus(text) {
+  setStatus(text, true);
+  setTimeout(() => {
+    if (document.getElementById(STATUS_ID)?.textContent === text) setStatus('', false);
+  }, ABORT_NOTICE_MS);
+}
+
+// The icon and badge are a convenience, so failing to update them must never
+// fail the run. sendMessage throws synchronously once the extension has been
+// reloaded, and rejects when nobody is listening.
+function sendProgress(status, filtered) {
+  try {
+    chrome.runtime.sendMessage({ type: 'progress-update', status, filtered })?.catch(() => {});
+  } catch (err) {
+    console.warn('[yt-llm] progress update failed', err?.message);
+  }
+}
+
+// After the extension is updated or reloaded, content scripts in already open
+// tabs keep running but lose every chrome.* API, including storage.
+function isContextInvalidated(err) {
+  return !chrome.runtime?.id || /context.invalidated/i.test(err?.message || '');
 }
 
 function openButtonStyle() {
@@ -121,23 +174,28 @@ async function refreshButtonState() {
 // collected first: it opens a side panel, whereas comment collection scrolls
 // the page, and doing it the other way round would fight over scroll position.
 //
-// In 'both' mode a missing transcript is not fatal — a video without captions
-// still has comments worth collecting, so it degrades to comments and reports
-// what was left out. Only the requested-and-nothing-collected case is an error.
-async function collectSources(settings, lang) {
+// In 'both' mode one missing source is not fatal — a video without captions
+// still has comments worth collecting, and a transcript is worth keeping when
+// the comments fail — so it degrades to the other one and reports what was left
+// out. Only the requested-and-nothing-collected case is an error.
+//
+// `checkActive` throws when the whole run has to stop (see runCopy).
+async function collectSources(settings, lang, checkActive) {
   const wantTranscript = settings.contentSource !== 'comments';
   const wantComments = settings.contentSource !== 'transcript';
 
   let transcript = null;
   let transcriptUnavailable = false;
+  let commentsUnavailable = false;
 
   if (wantTranscript) {
     setStatus(t(lang, 'statusCollectingTranscript'), false);
     try {
       transcript = await collectTranscript({
+        checkActive,
         onProgress: ({ segments }) => {
           setStatus(t(lang, 'statusCollectingTranscript'), false);
-          chrome.runtime.sendMessage({ type: 'progress-update', status: 'collecting', filtered: segments });
+          sendProgress('collecting', segments);
         },
       });
     } catch (err) {
@@ -155,16 +213,24 @@ async function collectSources(settings, lang) {
   let comments = [];
   if (wantComments) {
     setStatus(t(lang, 'statusCollecting'), false);
-    const rawComments = await collectComments(settings, {
-      onProgress: ({ raw, filtered }) => {
-        setStatus(t(lang, 'statusCollectingProgress', raw, filtered), false);
-        chrome.runtime.sendMessage({ type: 'progress-update', status: 'collecting', filtered });
-      },
-    });
-    comments = filterComments(rawComments, settings);
+    try {
+      const rawComments = await collectComments(settings, {
+        checkActive,
+        onProgress: ({ raw, filtered }) => {
+          setStatus(t(lang, 'statusCollectingProgress', raw, filtered), false);
+          sendProgress('collecting', filtered);
+        },
+      });
+      comments = filterComments(rawComments, settings);
+    } catch (err) {
+      const aborted = err?.message === VIDEO_CHANGED || err?.message === CONTEXT_INVALIDATED;
+      if (aborted || !transcript) throw err;
+      console.warn('[yt-llm] continuing without comments:', err?.message);
+      commentsUnavailable = true;
+    }
   }
 
-  return { transcript, comments, transcriptUnavailable };
+  return { transcript, comments, transcriptUnavailable, commentsUnavailable };
 }
 
 // Which template to use and what to tell the user, based on what actually came
@@ -177,7 +243,10 @@ function describeCollected(parts, lang) {
     return { source: 'both', what: t(lang, 'collectedBoth', parts.comments.length) };
   }
   if (hasTranscript) {
-    return { source: 'transcript', what: t(lang, 'collectedTranscript') };
+    const what = parts.commentsUnavailable
+      ? `${t(lang, 'collectedTranscript')} (${t(lang, 'noticeCommentsUnavailable')})`
+      : t(lang, 'collectedTranscript');
+    return { source: 'transcript', what };
   }
   const what = parts.transcriptUnavailable
     ? `${t(lang, 'collectedComments', parts.comments.length)} (${t(lang, 'noticeTranscriptUnavailable')})`
@@ -185,62 +254,142 @@ function describeCollected(parts, lang) {
   return { source: 'comments', what };
 }
 
-async function onCopyClick() {
+// The URL changes before the page content does, so right after a navigation the
+// DOM may still show the previous video's title. Waits for the watch page to
+// catch up, using the video id YouTube puts on it; goes on if it isn't there.
+async function waitForVideoPage(videoId, checkActive) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const shownId = document.querySelector('ytd-watch-flexy')?.getAttribute('video-id');
+    if (!shownId || shownId === videoId) return;
+    await sleep(250);
+    checkActive();
+  }
+}
+
+// Shows the error on the page and the icon, and returns the result for the
+// popup. Storing it is best-effort: the run has already failed for its own
+// reason, which is the one worth reporting.
+async function reportFailure(message) {
+  setStatus(message, true);
+  sendProgress('error');
+  try {
+    await saveLastError(message);
+  } catch (err) {
+    console.warn('[yt-llm] could not store the error', err?.message);
+  }
+  return { ok: false, reason: message };
+}
+
+function reportCopyError(err, videoId) {
+  // Checked first and handled without any chrome.* call: none of them work here.
+  if (isContextInvalidated(err)) {
+    const message = t(uiLanguage, 'statusExtensionReloaded');
+    setStatus(message, true);
+    return { ok: false, reason: message };
+  }
+
+  // Whatever failed, it failed for a video that is gone. Not stored as the last
+  // error and not put on the icon, since both would be read as the new video's.
+  if (currentVideoId() !== videoId) {
+    const message = t(uiLanguage, 'statusVideoChangedWhileCollecting');
+    setTemporaryStatus(message);
+    sendProgress('clear');
+    return { ok: false, reason: message };
+  }
+
+  console.error('[yt-llm] collect failed', err);
+  // The collectors' sentinels are keys, not sentences — reaching here means
+  // nothing else was collected either, so translate them for the user.
+  const ERROR_KEYS = {
+    [TRANSCRIPT_UNAVAILABLE]: 'statusNoTranscript',
+    [TRANSCRIPT_PANEL_BLOCKED]: 'statusTranscriptBlocked',
+    [COMMENTS_NOT_FOUND]: 'statusCommentsNotFound',
+  };
+  const message = ERROR_KEYS[err?.message]
+    ? t(uiLanguage, ERROR_KEYS[err.message])
+    : err?.message || t(uiLanguage, 'statusErrorGeneric');
+  return reportFailure(message);
+}
+
+// One collect -> build -> copy -> store run for `videoId`. Never rejects.
+async function runCopy(videoId) {
+  // The button may be missing: the popup can start a run before it is mounted.
   const button = document.getElementById(COPY_BUTTON_ID);
-  button.disabled = true;
-  chrome.runtime.sendMessage({ type: 'progress-update', status: 'collecting', filtered: 0 });
+
+  const checkActive = () => {
+    if (isContextInvalidated()) throw new Error(CONTEXT_INVALIDATED);
+    if (currentVideoId() !== videoId) throw new Error(VIDEO_CHANGED);
+  };
 
   try {
+    if (button) button.disabled = true;
+    checkActive();
+    sendProgress('collecting', 0);
+
     const settings = await getSettings();
     const lang = settings.uiLanguage;
+    uiLanguage = lang;
 
-    const parts = await collectSources(settings, lang);
+    // Taken before collecting, so that the prompt can only ever be labelled with
+    // the video it was collected from.
+    await waitForVideoPage(videoId, checkActive);
+    checkActive();
+    const videoInfo = getVideoInfo();
+
+    const parts = await collectSources(settings, lang, checkActive);
+    checkActive();
 
     if (!parts.transcript && parts.comments.length === 0) {
-      const message = t(lang, settings.contentSource === 'transcript' ? 'statusNoTranscript' : 'statusNoComments');
-      setStatus(message, true);
-      await saveLastError(message);
-      chrome.runtime.sendMessage({ type: 'progress-update', status: 'error' });
-      return { ok: false, reason: message };
+      return await reportFailure(
+        t(lang, settings.contentSource === 'transcript' ? 'statusNoTranscript' : 'statusNoComments')
+      );
     }
 
     const { source, what } = describeCollected(parts, lang);
-    const prompt = buildPrompt(parts, getVideoInfo(), promptTemplateFor(settings, source), settings, lang);
+    const prompt = buildPrompt(parts, videoInfo, promptTemplateFor(settings, source), settings, lang);
     const copied = await copyTextToClipboard(prompt);
-    if (!copied) {
-      const message = t(lang, 'statusCopyFailed');
-      setStatus(message, true);
-      await saveLastError(message);
-      chrome.runtime.sendMessage({ type: 'progress-update', status: 'error' });
-      return { ok: false, reason: message };
-    }
+    checkActive();
+    if (!copied) return await reportFailure(t(lang, 'statusCopyFailed'));
 
-    await saveLastPrompt(prompt, getVideoInfo().url);
+    await saveLastPrompt(prompt, videoInfo.url);
     await clearLastError();
     await refreshButtonState();
 
-    setStatus(t(lang, 'statusDone', what), false);
-    chrome.runtime.sendMessage({ type: 'progress-update', status: 'done', filtered: parts.comments.length });
+    // Copied and stored correctly, but if the user has moved on in the meantime,
+    // "done" would be shown for a video nothing was collected for.
+    if (currentVideoId() === videoId) {
+      setStatus(t(lang, 'statusDone', what), false);
+      sendProgress('done', parts.comments.length);
+    } else {
+      setStatus('', false);
+      sendProgress('clear');
+    }
     return { ok: true, what };
   } catch (err) {
-    console.error('[yt-llm] collect failed', err);
-    const settings = await getSettings();
-    // The transcript sentinels are keys, not sentences — reaching here means the
-    // transcript was the only requested source, so translate them for the user.
-    const TRANSCRIPT_ERROR_KEYS = {
-      [TRANSCRIPT_UNAVAILABLE]: 'statusNoTranscript',
-      [TRANSCRIPT_PANEL_BLOCKED]: 'statusTranscriptBlocked',
-    };
-    const message = TRANSCRIPT_ERROR_KEYS[err?.message]
-      ? t(settings.uiLanguage, TRANSCRIPT_ERROR_KEYS[err.message])
-      : err?.message || t(settings.uiLanguage, 'statusErrorGeneric');
-    setStatus(message, true);
-    await saveLastError(message);
-    chrome.runtime.sendMessage({ type: 'progress-update', status: 'error' });
-    return { ok: false, reason: message };
+    return await reportCopyError(err, videoId);
   } finally {
-    button.disabled = false;
+    if (button) button.disabled = false;
   }
+}
+
+// Entry point for both the on-page button and the popup. Two runs would fight
+// over the scroll position and the clipboard, so a repeated call joins the run
+// in progress and gets its result.
+async function onCopyClick() {
+  // A run for a video that has been navigated away from is already aborting;
+  // wait it out instead of reporting its failure for the new video.
+  while (currentRun && currentRun.videoId !== currentVideoId()) await currentRun.promise;
+
+  if (!currentRun) {
+    const videoId = currentVideoId();
+    if (!videoId) return { ok: false, reason: t(uiLanguage, 'statusOpenYouTube') };
+
+    const promise = runCopy(videoId).finally(() => {
+      currentRun = null;
+    });
+    currentRun = { videoId, promise };
+  }
+  return currentRun.promise;
 }
 
 async function onOpenClick(targetKey) {
@@ -267,14 +416,15 @@ async function mountButton() {
   if (document.getElementById(WRAPPER_ID) || mounting) return;
 
   const anchor =
-    document.querySelector('#top-level-buttons-computed') ||
-    document.querySelector('ytd-menu-renderer#menu');
+    document.querySelector(`${WATCH_ROOT} #top-level-buttons-computed`) ||
+    document.querySelector(`${WATCH_ROOT} ytd-menu-renderer#menu`);
   if (!anchor) return;
 
   mounting = true;
   try {
     const settings = await getSettings();
-    if (document.getElementById(WRAPPER_ID)) return;
+    uiLanguage = settings.uiLanguage;
+    if (document.getElementById(WRAPPER_ID) || !currentVideoId()) return;
     anchor.appendChild(createWrapper(settings.uiLanguage));
     // Only reached the first time the wrapper is actually created for this
     // page — cheap, so no need to gate it further.
@@ -284,10 +434,12 @@ async function mountButton() {
   }
 }
 
-// YouTube is a SPA; watch pages load without a full page reload, so poll for
-// the action-bar anchor and re-mount after in-page navigation. This fires on
-// every DOM mutation, so it stays a plain (cheap, early-returning) mount —
-// no storage reads here.
+// YouTube is a SPA; watch pages load without a full page reload, possibly in a
+// tab opened on the home page or a channel — hence the manifest matches all of
+// youtube.com, while everything here is gated on /watch. So poll for the
+// action-bar anchor and re-mount after in-page navigation. This fires on every
+// DOM mutation, so it stays a plain (cheap, early-returning) mount — no storage
+// reads here.
 const observer = new MutationObserver(() => {
   if (location.pathname === '/watch') mountButton();
 });
@@ -300,11 +452,19 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
 document.addEventListener('yt-navigate-finish', () => {
   if (location.pathname === '/watch') {
     mountButton().then(refreshButtonState);
-    chrome.runtime.sendMessage({ type: 'progress-update', status: 'clear' });
+    sendProgress('clear');
   }
 });
 
 if (location.pathname === '/watch') mountButton().then(refreshButtonState);
+
+// A tab opened on another page mounts nothing yet, but may already have to
+// answer the popup in the user's language.
+getSettings()
+  .then((settings) => {
+    uiLanguage = settings.uiLanguage;
+  })
+  .catch(() => {});
 
 // Lets the popup's "Copy" button trigger the same pipeline as the in-page
 // button, without duplicating the collection logic.

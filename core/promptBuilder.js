@@ -5,11 +5,13 @@
 // not instructional. Label words ("Video:", "Link:", etc.) live inside the
 // per-language template itself (see core/i18n.js), not in this logic.
 
+// Replacements are functions because a replacement string has its own syntax:
+// "$$" or "$&" in a video title would be interpreted instead of inserted.
 function fillPromptTemplate(template, comments, videoInfo) {
   return template
-    .replaceAll('{{videoTitle}}', videoInfo?.title || '')
-    .replaceAll('{{videoUrl}}', videoInfo?.url || '')
-    .replaceAll('{{count}}', String(comments.length));
+    .replaceAll('{{videoTitle}}', () => videoInfo?.title || '')
+    .replaceAll('{{videoUrl}}', () => videoInfo?.url || '')
+    .replaceAll('{{count}}', () => String(comments.length));
 }
 
 function formatTimestamp(seconds) {
@@ -58,17 +60,34 @@ function groupTranscriptSegments(segments, intervalSeconds) {
   }));
 }
 
-// Cuts at a paragraph boundary rather than mid-sentence, and says so in the
-// text — a silently truncated transcript would have the LLM summarizing half a
-// video as if it were the whole thing.
+// A run this long with no space in it is a script written without spaces (or a
+// URL), not a word worth keeping whole.
+const LONGEST_WORD_CHARS = 50;
+
+// The longest prefix of `text` that fits into `maxChars` without splitting a
+// word; empty when not even the first word fits.
+function cutAtWord(text, maxChars) {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  // Searching from maxChars itself, not one before it: a space right past the
+  // cut means the last word fits whole.
+  const lastSpace = text.lastIndexOf(' ', maxChars);
+  const end = maxChars - lastSpace > LONGEST_WORD_CHARS ? maxChars : Math.max(lastSpace, 0);
+  return text.slice(0, end).trimEnd();
+}
+
+// Fills the limit to the last word that fits, and says so in the text — a
+// silently truncated transcript would have the LLM summarizing half a video as
+// if it were the whole thing.
 function formatTranscript(segments, settings, lang) {
-  // A chapter heading is folded into its paragraph rather than pushed as an
-  // entry of its own, so the budget below still counts every character it emits
-  // and can never cut between a heading and the text it introduces.
+  // The chapter heading and the timestamp are kept as a prefix of their
+  // paragraph rather than as entries of their own, so the budget below counts
+  // every character emitted and neither can be left without text after it.
   const paragraphs = groupTranscriptSegments(segments, settings.transcriptTimestampInterval).map(
     (group) => {
-      const body = group.start == null ? group.text : `[${formatTimestamp(group.start)}] ${group.text}`;
-      return group.chapter ? `## ${group.chapter}\n${body}` : body;
+      const heading = group.chapter ? `## ${group.chapter}\n` : '';
+      const timestamp = group.start == null ? '' : `[${formatTimestamp(group.start)}] `;
+      return { prefix: heading + timestamp, text: group.text };
     }
   );
 
@@ -77,23 +96,20 @@ function formatTranscript(segments, settings, lang) {
   let totalChars = 0;
   let truncated = false;
 
-  for (const paragraph of paragraphs) {
-    const remaining = limit - totalChars;
-    if (paragraph.length + 1 > remaining) {
-      // Nothing kept yet means this paragraph alone is over the limit — with
-      // timestamps switched off the whole transcript is one paragraph, so
-      // stopping at the boundary here would drop it entirely. Hard-cut it
-      // (at a word boundary) instead of returning just the marker.
-      if (kept.length === 0 && remaining > 0) {
-        const head = paragraph.slice(0, remaining);
-        const lastSpace = head.lastIndexOf(' ');
-        kept.push(lastSpace > 0 ? head.slice(0, lastSpace) : head);
-      }
+  for (const { prefix, text } of paragraphs) {
+    // One character is the newline that joins this paragraph to the next line.
+    const available = limit - totalChars - prefix.length - 1;
+    if (text.length > available) {
+      // With timestamps switched off a paragraph is a whole chapter (or the
+      // whole transcript), so stopping at its boundary could throw away nearly
+      // everything. Keep the part of it that fits.
+      const head = cutAtWord(text, available);
+      if (head) kept.push(prefix + head);
       truncated = true;
       break;
     }
-    kept.push(paragraph);
-    totalChars += paragraph.length + 1;
+    kept.push(prefix + text);
+    totalChars += prefix.length + text.length + 1;
   }
 
   if (truncated) {

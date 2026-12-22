@@ -2,8 +2,22 @@
 // Chosen over YouTube Data API: works instantly with zero setup, no API key,
 // no quota, no OAuth — matches the "max simplicity" requirement of this extension.
 
+// This page has no comments section, or YouTube hasn't loaded it yet. A key, not
+// a sentence: content/youtube.js translates it for the user.
+const COMMENTS_NOT_FOUND = 'comments-not-found';
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// The page can only change under a collector while it is waiting, so that is
+// where it asks whether to go on: `checkActive` throws to abort the run, before
+// anything is read from or clicked on a page that is no longer the right one.
+function createPause(checkActive) {
+  return async (ms) => {
+    await sleep(ms);
+    checkActive?.();
+  };
 }
 
 function getCommentsRoot() {
@@ -42,16 +56,16 @@ function findFirstSortOption(sortMenu) {
 // so matching by label would need a translation table. YouTube always lists
 // "Top comments" first regardless of locale, so we open the dropdown and
 // click the first option instead of matching text — locale-independent.
-async function ensureTopCommentsSort() {
+async function ensureTopCommentsSort(pause) {
   const sortMenu = document.querySelector('ytd-comments-header-renderer #sort-menu');
   if (!sortMenu) return;
 
   const trigger = sortMenu.querySelector('yt-dropdown-menu #label') || sortMenu;
   trigger.click();
-  await sleep(300);
+  await pause(300);
 
   findFirstSortOption(sortMenu)?.click();
-  await sleep(300);
+  await pause(300);
 }
 
 function readVisibleComments() {
@@ -82,17 +96,18 @@ function clickReplyExpanders() {
 }
 
 // Scrolls the page to progressively load comments, optionally expanding replies,
-// stopping once the filtered result satisfies maxComments/maxTotalChars, the
+// stopping once the matching comments satisfy maxComments/maxTotalChars, the
 // comment list stops growing, or a hard iteration cap is hit (safety net).
-async function collectComments(settings, { onProgress } = {}) {
+async function collectComments(settings, { onProgress, checkActive } = {}) {
+  const pause = createPause(checkActive);
   const commentsRoot = getCommentsRoot();
   if (!commentsRoot) {
-    throw new Error('Comments section not found on this page. Scroll down once to let it load, then retry.');
+    throw new Error(COMMENTS_NOT_FOUND);
   }
 
   commentsRoot.scrollIntoView({ behavior: 'instant', block: 'start' });
-  await sleep(600);
-  await ensureTopCommentsSort();
+  await pause(600);
+  await ensureTopCommentsSort(pause);
 
   const MAX_ITERATIONS = 60;
   const MAX_NO_GROWTH_ROUNDS = 5;
@@ -103,20 +118,22 @@ async function collectComments(settings, { onProgress } = {}) {
 
   for (let i = 0; i < MAX_ITERATIONS; i += 1) {
     window.scrollBy(0, 1400);
-    await sleep(450);
+    await pause(450);
 
     if (settings.includeReplies) {
       clickReplyExpanders();
-      await sleep(300);
+      await pause(300);
     }
 
     rawComments = readVisibleComments();
-    const filteredSoFar = filterComments(rawComments, settings);
-    const totalChars = filteredSoFar.reduce((sum, c) => sum + c.length, 0);
+    // Measured before the limits are applied: the trimmed result stays below
+    // maxTotalChars by construction, so it would almost never reach it.
+    const candidates = selectCommentCandidates(rawComments, settings);
+    const totalChars = candidates.reduce((sum, c) => sum + c.length, 0);
 
-    onProgress?.({ raw: rawComments.length, filtered: filteredSoFar.length });
+    onProgress?.({ raw: rawComments.length, filtered: applyCommentLimits(candidates, settings).length });
 
-    if (filteredSoFar.length >= settings.maxComments || totalChars >= settings.maxTotalChars) {
+    if (candidates.length >= settings.maxComments || totalChars >= settings.maxTotalChars) {
       break;
     }
 

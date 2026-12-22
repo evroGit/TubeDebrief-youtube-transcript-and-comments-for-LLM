@@ -1,0 +1,308 @@
+// The Copy flow in content/youtube.js, with the collectors replaced by fakes and
+// just enough of chrome and the DOM to run it. All scripts come from the
+// manifest, so the load order is exercised too.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadScripts, readManifest } = require('./load.js');
+
+const YOUTUBE = readManifest().content_scripts[0];
+const urlOf = (id) => `https://www.youtube.com/watch?v=${id}`;
+
+function setup({ url = urlOf('A'), settings = {}, withButton = true } = {}) {
+  const location = new URL(url);
+  const store = { uiLanguage: 'en', contentSource: 'both', ...settings };
+  const messages = [];
+  const copied = [];
+  const timers = [];
+  const elements = {};
+  const listeners = {};
+  const state = { title: 'Video A', selectors: [] };
+
+  if (withButton) {
+    elements['yt-llm-copy-button'] = { disabled: false };
+    elements['yt-llm-copy-status'] = { textContent: '', style: {} };
+  }
+
+  const chrome = {
+    runtime: {
+      id: 'extension-id',
+      onMessage: { addListener: (listener) => (listeners.message = listener) },
+      sendMessage: async (message) => {
+        messages.push(message);
+        if (message.type === 'copy-text') {
+          copied.push(message.text);
+          return { ok: true };
+        }
+      },
+    },
+    storage: {
+      local: {
+        get: async (query) =>
+          typeof query === 'string' ? { [query]: store[query] } : { ...query, ...store },
+        set: async (values) => Object.assign(store, values),
+        remove: async (key) => delete store[key],
+      },
+    },
+  };
+
+  const run = loadScripts(YOUTUBE.js, {
+    chrome,
+    location,
+    console: { ...console, warn() {}, error() {} },
+    // The delayed clean-up of a temporary status is fired by hand.
+    setTimeout: (fn, ms) => (ms >= 5000 ? timers.push(fn) : setImmediate(fn)),
+    MutationObserver: class {
+      constructor(callback) {
+        listeners.mutation = callback;
+      }
+      observe() {}
+    },
+    document: {
+      title: 'YouTube',
+      documentElement: {},
+      addEventListener: (type, listener) => (listeners[type] = listener),
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [],
+      querySelector: (selector) => {
+        state.selectors.push(selector);
+        return selector.includes('h1.ytd-watch-metadata') ? { textContent: state.title } : null;
+      },
+    },
+  });
+
+  run('collectTranscript = async () => [{ text: "spoken words", seconds: 0, chapter: null }]');
+  run('collectComments = async () => [{ text: "word ".repeat(40), likes: "3" }]');
+
+  return {
+    run,
+    chrome,
+    store,
+    messages,
+    copied,
+    timers,
+    listeners,
+    state,
+    button: elements['yt-llm-copy-button'],
+    status: elements['yt-llm-copy-status'],
+    copy: () => run('onCopyClick()'),
+    // What the popup does: a runtime message with an async response.
+    copyFromPopup: () =>
+      new Promise((resolve) => listeners.message({ type: 'run-copy-for-llm' }, {}, resolve)),
+    navigate: (id) => {
+      location.href = id ? urlOf(id) : 'https://www.youtube.com/';
+      state.title = `Video ${id}`;
+    },
+    // Swaps in a collector that waits until released, then checks checkActive
+    // the way the real ones do after each pause.
+    holdComments: () => {
+      const hold = { calls: 0 };
+      const released = new Promise((resolve) => (hold.release = resolve));
+      hold.reached = new Promise((resolve) => (hold.onReached = resolve));
+      hold.collect = async (_settings, { checkActive }) => {
+        hold.calls += 1;
+        hold.onReached();
+        await released;
+        checkActive();
+        return [{ text: 'word '.repeat(40), likes: '3' }];
+      };
+      run('(fake) => { collectComments = fake; }')(hold.collect);
+      return hold;
+    },
+    icons: () => messages.filter((m) => m.type === 'progress-update').map((m) => m.status),
+  };
+}
+
+test('the script is injected on all of youtube.com but idle outside /watch', async () => {
+  assert.deepEqual(YOUTUBE.matches, ['https://www.youtube.com/*']);
+
+  const page = setup({ url: 'https://www.youtube.com/' });
+  await new Promise(setImmediate); // the language is read once at load
+  page.listeners.mutation();
+  page.listeners['yt-navigate-finish']();
+  const result = await page.copyFromPopup();
+
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, page.run('t("en", "statusOpenYouTube")'));
+  assert.deepEqual(page.state.selectors, []);
+  assert.deepEqual(page.messages, []);
+});
+
+test('a normal run copies and stores the prompt for the current video', async () => {
+  const page = setup();
+  assert.equal((await page.copy()).ok, true);
+  assert.match(page.copied[0], /Video A[\s\S]*v=A[\s\S]*=== TRANSCRIPT ===[\s\S]*=== COMMENTS \(1\) ===/);
+  assert.equal(page.store.lastPromptVideoId, 'A');
+  assert.equal(page.icons().at(-1), 'done');
+  assert.equal(page.button.disabled, false);
+});
+
+for (const target of ['B', null]) {
+  test(`navigating to ${target ? 'another video' : 'the home page'} aborts the run`, async () => {
+    const page = setup();
+    const hold = page.holdComments();
+    const running = page.copy();
+    await hold.reached;
+    page.navigate(target);
+    hold.release();
+
+    const message = page.run('t("en", "statusVideoChangedWhileCollecting")');
+    const result = await running;
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, message);
+    assert.deepEqual(page.copied, []);
+    assert.equal(page.store.lastPromptText, undefined);
+    assert.equal(page.store.lastError, undefined);
+    assert.equal(page.icons().at(-1), 'clear');
+    assert.equal(page.button.disabled, false);
+
+    assert.equal(page.status.textContent, message);
+    page.timers.forEach((fire) => fire());
+    assert.equal(page.status.textContent, '');
+  });
+}
+
+test('a changed URL with the same video id does not abort', async () => {
+  const page = setup();
+  const hold = page.holdComments();
+  const running = page.copy();
+  await hold.reached;
+  page.run('location').href = `${urlOf('A')}&t=90s`;
+  hold.release();
+  assert.equal((await running).ok, true);
+  assert.equal(page.store.lastPromptVideoId, 'A');
+});
+
+test('switching videos while the clipboard is being written stores nothing', async () => {
+  const page = setup();
+  const send = page.chrome.runtime.sendMessage;
+  page.chrome.runtime.sendMessage = async (message) => {
+    if (message.type === 'copy-text') page.navigate('B');
+    return send(message);
+  };
+  assert.equal((await page.copy()).ok, false);
+  assert.equal(page.store.lastPromptText, undefined);
+  assert.equal(page.icons().at(-1), 'clear');
+});
+
+test('Copy from the popup joins the run started on the page', async () => {
+  const page = setup();
+  const hold = page.holdComments();
+  const first = page.copy();
+  await hold.reached;
+  const second = page.copyFromPopup();
+  hold.release();
+
+  assert.equal((await first).ok, true);
+  assert.equal(await second, await first);
+  assert.equal(hold.calls, 1);
+  assert.equal(page.copied.length, 1);
+
+  await page.copy();
+  assert.equal(page.copied.length, 2, 'a later Copy starts a fresh run');
+});
+
+test('Copy on the new video waits for the old run to abort, then runs', async () => {
+  const page = setup();
+  const hold = page.holdComments();
+  const first = page.copy();
+  await hold.reached;
+  page.navigate('B');
+  const second = page.copyFromPopup();
+  hold.release();
+
+  assert.equal((await first).ok, false);
+  assert.equal((await second).ok, true);
+  assert.equal(page.copied.length, 1);
+  assert.match(page.copied[0], /Video B/);
+  assert.equal(page.store.lastPromptVideoId, 'B');
+});
+
+test('a run works without the on-page button', async () => {
+  const page = setup({ withButton: false });
+  assert.equal((await page.copyFromPopup()).ok, true);
+});
+
+test('failing progress updates do not fail the run', async () => {
+  for (const fail of [
+    () => { throw new Error('sync'); },
+    () => Promise.reject(new Error('async')),
+  ]) {
+    const page = setup();
+    const send = page.chrome.runtime.sendMessage;
+    page.chrome.runtime.sendMessage = (message) =>
+      message.type === 'progress-update' ? fail() : send(message);
+    assert.equal((await page.copy()).ok, true);
+  }
+});
+
+test('an invalidated extension context asks for a reload and frees the button', async () => {
+  for (const moment of ['before', 'during']) {
+    const page = setup();
+    const hold = page.holdComments();
+    await new Promise(setImmediate); // the language is read once at load
+    // What Chrome leaves behind in a tab that outlived its extension.
+    const invalidate = () => {
+      page.chrome.runtime = { sendMessage: () => { throw new Error('Extension context invalidated.'); } };
+      page.chrome.storage = undefined;
+    };
+    if (moment === 'before') invalidate();
+    const running = page.copy();
+    if (moment === 'during') {
+      await hold.reached;
+      invalidate();
+      hold.release();
+    }
+
+    const result = await running;
+    assert.equal(result.reason, page.run('t("en", "statusExtensionReloaded")'), moment);
+    assert.equal(page.status.textContent, result.reason);
+    assert.equal(page.button.disabled, false);
+    assert.deepEqual(page.copied, []);
+  }
+});
+
+test('failed comments keep the transcript that was already collected', async () => {
+  const page = setup();
+  page.run('collectComments = async () => { throw new Error(COMMENTS_NOT_FOUND); }');
+  const result = await page.copy();
+  assert.equal(result.ok, true);
+  assert.match(result.what, /comments unavailable/);
+  assert.match(page.copied[0], /Ниже транскрипт:\s+\[0:00\] spoken words$/);
+});
+
+test('failed comments with nothing else collected are a translated error', async () => {
+  for (const uiLanguage of ['ru', 'en', 'de']) {
+    const page = setup({ settings: { uiLanguage, contentSource: 'comments' } });
+    page.run('collectComments = async () => { throw new Error(COMMENTS_NOT_FOUND); }');
+    const result = await page.copy();
+    assert.equal(result.reason, page.run(`UI_STRINGS.${uiLanguage}.statusCommentsNotFound`));
+    assert.equal(page.store.lastError.message, result.reason);
+    assert.equal(page.icons().at(-1), 'error');
+  }
+});
+
+test('every interface string exists in all three languages', () => {
+  const keys = (lang) => setup().run(`Object.keys(UI_STRINGS.${lang}).sort().join()`);
+  assert.equal(keys('en'), keys('ru'));
+  assert.equal(keys('de'), keys('ru'));
+});
+
+test('the title is read only once the page shows the requested video', async () => {
+  const page = setup();
+  let shownId = 'OLD';
+  page.state.title = 'Old title';
+  const query = page.run('document').querySelector;
+  let polls = 0;
+  page.run('document').querySelector = (selector) => {
+    if (selector !== 'ytd-watch-flexy') return query(selector);
+    polls += 1;
+    if (polls === 3) {
+      shownId = 'A';
+      page.state.title = 'Video A';
+    }
+    return { getAttribute: () => shownId };
+  };
+  assert.equal((await page.copy()).ok, true);
+  assert.match(page.copied[0], /Video A/);
+});

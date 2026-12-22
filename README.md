@@ -10,10 +10,10 @@ No batching, no LLM API integration, no mandatory side panel — maximum simplic
 
 1. Open a video at `youtube.com/watch...`.
 2. Pick what to collect in the popup (`What to collect`): **comments**, **transcript**, or **both**. Comments is the default.
-3. Click **"Copy"** — either the button on the page itself (next to like/dislike), or the one in the extension's popup.
+3. Click **"Copy"** — either the button on the page itself (next to like/dislike), or the one in the extension's popup. Only one collection runs per tab: pressing the other button meanwhile joins the run in progress.
 4. If the transcript is wanted: the extension expands the description, opens YouTube's transcript panel, and reads its segments. Segments are grouped into paragraphs — a new `[mm:ss]` paragraph starts at most once every `transcriptTimestampInterval` seconds, so timestamps don't eat the whole prompt. When the video has chapters, YouTube groups the panel by chapter and each title is emitted as a `## ` heading above its paragraphs — a boundary always starts a new paragraph, even with timestamps switched off, and the prompt templates tell the LLM those lines are titles rather than speech.
 5. If comments are wanted: the extension switches the comment sort to "Top comments", then scrolls the page, loading comments (and expanding replies, if enabled), until it collects enough comments / characters. A local filter drops empty, emoji-only, link-only, and duplicate comments, keeping only those at least `minChars`/`minWords` long. What survives is then ordered **longest first**, and `maxComments`/`maxTotalChars` are spent from the top of that order — so the "Top comments" sort decides which comments get *loaded*, while length decides which of them make it into the prompt and in what order.
-6. A single text is assembled: instructions for the LLM (a separate template per mode) + the transcript and/or a numbered comment list like `[1] (👍 245, 87 chars) text...`, and saved (`chrome.storage.local`) as the "last copied text". When both sources end up in the prompt they are separated by `=== TRANSCRIPT ===` and `=== COMMENTS (N) ===` headers; with a single source no headers are added.
+6. A single text is assembled: instructions for the LLM (a separate template per mode) + the transcript and/or a numbered comment list like `[1] (👍 245, 87 chars) text...`, and saved (`chrome.storage.local`) as the "last copied text". The title and link are taken before collection starts; if you switch to another video while it is running, the run stops and nothing is copied or saved. When both sources end up in the prompt they are separated by `=== TRANSCRIPT ===` and `=== COMMENTS (N) ===` headers; with a single source no headers are added.
 7. The text is copied to the clipboard.
 8. **Separately**, as many times as you like, click any of **"Open ChatGPT" / "Open Claude" / "Open Gemini" / "Open Perplexity" / "Open DeepSeek"** — each opens a new tab with that site and tries to auto-paste the saved text into it. Collection isn't repeated — you can open all five LLMs in a row from a single Copy.
 9. If auto-paste didn't work, paste manually (Ctrl+V) — the text is already in the clipboard.
@@ -57,7 +57,7 @@ The toolbar icon doubles as the progress indicator, so a Copy started from the p
 
 | Icon | Badge | Meaning |
 |---|---|---|
-| default | — | idle, or a new video was navigated to |
+| default | — | idle, a new video was navigated to, or collection was stopped because the video changed |
 | collecting | count | collection in progress; the badge counts matching comments (or transcript segments) so far |
 | done | — | a prompt was collected and copied for this video |
 | error | `!` | collection failed; the popup shows the message |
@@ -82,13 +82,13 @@ The transcript is read from the same transcript panel YouTube shows the user beh
 |---|---|---|
 | `contentSource` | popup / options | what to collect: `comments` / `transcript` / `both`. Defaults to `comments` — the behaviour from before the transcript source existed |
 | `minChars` | popup / options | minimum comment length in characters |
-| `minWords` | options | minimum word count |
+| `minWords` | options | minimum word count. Words are counted with `Intl.Segmenter`, so languages written without spaces (Japanese, Chinese, Thai) work too |
 | `maxComments` | popup / options | maximum number of selected comments |
 | `maxTotalChars` | options | maximum total character volume of comments |
 | `includeReplies` | popup / options | whether to collect replies to comments |
 | `uiLanguage` | options | interface language (popup, options, buttons/statuses on the YouTube page) and prompt language: `ru` / `en` / `de` |
 | `transcriptTimestampInterval` | options | a new `[mm:ss]` transcript paragraph starts at most once every N seconds. `0` — no timestamps at all (the whole transcript as one paragraph, or one per chapter if the video has chapters) |
-| `maxTranscriptChars` | options | character cap for the transcript. Past it the transcript is cut at a paragraph boundary (or, when the whole transcript is one paragraph, at a word boundary) and marked as cut in the text |
+| `maxTranscriptChars` | options | character cap for the transcript. Past it the transcript is cut at a word boundary and marked as cut in the text |
 | `promptTemplate` | options | LLM instructions for **comments** mode (placeholders `{{videoTitle}}`, `{{videoUrl}}`, `{{count}}`) |
 | `transcriptPromptTemplate` | options | the same for **transcript** mode: asks for a summary and a topic breakdown with timestamps, and warns the LLM the text may be auto-generated |
 | `combinedPromptTemplate` | options | the same for **both** mode: additionally asks where the comments agree with or contradict the video |
@@ -98,7 +98,7 @@ The transcript is read from the same transcript panel YouTube shows the user beh
 
 All three prompt templates are editable in options, but only the selected mode's template is visible at a time — the others are saved as they are. On a language switch each template is swapped to that language's default only if it hasn't been customized yet; custom text is left untouched.
 
-In **both** mode a missing transcript is not an error: a video without captions still has comments worth collecting, so the extension collects them, uses the comments template, and appends "transcript unavailable" to the status. Only collecting nothing at all is an error.
+In **both** mode a missing transcript is not an error: a video without captions still has comments worth collecting, so the extension collects them, uses the comments template, and appends "transcript unavailable" to the status. The same goes the other way round: if the comments can't be collected but the transcript was, the transcript template is used and the status says "comments unavailable". Only collecting nothing at all is an error.
 
 ## Architecture
 
@@ -119,11 +119,14 @@ offscreen/offscreen.html, offscreen.js — offscreen document: writes to the cli
 core/targets.js                — preset LLM chat URLs
 core/storage.js                — wrapper over chrome.storage.local with defaults + last-text/video storage
 core/openTarget.js             — shared "open an LLM with the last text" action, used by both the popup and the content script
+tests/                         — `node:test` tests, not included in the packaged extension
 ```
 
-`core/*` modules are loaded as plain classic scripts (no build/bundler — matches the "maximum simplicity" principle) and share a global scope within whichever context they're injected into (content script, or popup/options). The load order in `manifest.json` is therefore load-bearing: `core/i18n.js` must precede `core/storage.js` (whose defaults call `getDefaultPromptTemplate`), and `core/commentCollector.js` must precede `core/transcriptCollector.js` (which reuses its `sleep`).
+`core/*` modules are loaded as plain classic scripts (no build/bundler — matches the "maximum simplicity" principle) and share a global scope within whichever context they're injected into (content script, or popup/options). The load order in `manifest.json` is therefore load-bearing: `core/i18n.js` must precede `core/storage.js` (whose defaults call `getDefaultPromptTemplate`), and `core/commentCollector.js` must precede `core/transcriptCollector.js` (which reuses its `createPause`).
 
-There is no test suite. The side effect of having no bundler is that the pure modules — `filter.js`, `promptBuilder.js`, `i18n.js` — are plain globals with no `chrome.*` calls in them, so they can be loaded into a Node `vm` context and exercised directly (filtering, segment grouping, truncation, prompt assembly) without a browser. Everything that touches the DOM or `chrome.*` needs a real unpacked install to verify.
+The content script is loaded on all of `youtube.com`, because YouTube is a single-page app: a tab opened on the home page never reloads when you click a video. Outside `/watch` it mounts nothing and collects nothing.
+
+Tests run with `node --test` from the repository root (Node 22+, no dependencies). The side effect of having no bundler is that the modules are plain globals, so the tests load them into a Node `vm` context: the pure ones (`filter.js`, `promptBuilder.js`, `i18n.js`) directly, the collection flow in `content/youtube.js` with stubs for `chrome` and the DOM. YouTube's real markup and real `chrome.*` behaviour still need an unpacked install to verify.
 
 ## Permissions, and why each one is needed
 

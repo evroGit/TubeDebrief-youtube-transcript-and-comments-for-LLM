@@ -1,6 +1,6 @@
 # Privacy Policy — TubeDebrief
 
-**Last updated: 30 July 2026**
+**Last updated: 22 December 2026**
 
 TubeDebrief ("the extension") collects a YouTube video's transcript and comments
 into a single prompt and hands that prompt to an LLM chat service you choose.
@@ -22,10 +22,14 @@ following from the YouTube page you are currently viewing:
 Comment **author names, avatars, channel links and profile data are not read** —
 only the comment text itself and the number of likes.
 
-The extension reads page content only on `https://www.youtube.com/watch*` pages,
-and only in response to an explicit action by you. It does not read pages in the
-background, does not monitor your browsing, and does not track which videos you
-visit.
+The extension's script is loaded on all `https://www.youtube.com/*` pages, because
+YouTube switches from its home page, search or a channel to a video without
+reloading the page. Outside video pages (`/watch`) it adds nothing to the page and
+collects nothing. On a video page it adds its buttons and checks the video ID in
+the page address against the one the stored prompt was built from, to know whether
+the "Open in …" buttons apply. It collects the content listed above only when you
+press Copy. It does not collect anything in the background, does not monitor your
+browsing, and does not track which videos you visit.
 
 ## What is stored, and where
 

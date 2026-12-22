@@ -2,7 +2,7 @@
 // Same rationale as core/commentCollector.js: no API key, no quota, no OAuth —
 // it reads what YouTube already rendered for the user.
 //
-// Depends on sleep() from core/commentCollector.js, which the manifest loads
+// Depends on createPause() from core/commentCollector.js, which the manifest loads
 // first (classic scripts sharing one global scope, same as storage.js relying
 // on i18n.js).
 
@@ -272,7 +272,7 @@ function transcriptExistsForVideo() {
   return Boolean(getTranscriptPanel() || findTranscriptToggle());
 }
 
-async function openTranscriptPanel() {
+async function openTranscriptPanel(pause) {
   if (readTranscriptSegments().length > 0) return true;
 
   // Only expand the description if the control isn't reachable already — every
@@ -280,7 +280,7 @@ async function openTranscriptPanel() {
   let toggle = findTranscriptToggle();
   if (!toggle) {
     expandDescription();
-    await sleep(400);
+    await pause(400);
     toggle = findTranscriptToggle();
   }
   if (!toggle) return false;
@@ -292,7 +292,7 @@ async function openTranscriptPanel() {
   // waits well past the point where the panel is visibly open. Only YouTube's
   // own segments count as success; another extension's panel is unreadable.
   for (let attempt = 0; attempt < 48; attempt += 1) {
-    await sleep(250);
+    await pause(250);
     if (readTranscriptSegments().length > 0) return true;
   }
   return false;
@@ -333,7 +333,7 @@ function findScroller(panel) {
 // a virtualized list unmounts the rows scrolled past, so the last snapshot
 // alone would be just the tail of a long transcript. Keyed by timestamp+text,
 // so a line repeated at a different point in the video is kept.
-async function loadAllSegments(onProgress) {
+async function loadAllSegments(onProgress, pause) {
   const panel = getTranscriptPanel();
   const scroller = findScroller(panel);
 
@@ -362,7 +362,7 @@ async function loadAllSegments(onProgress) {
     previousCount = collected.size;
 
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    await sleep(250);
+    await pause(250);
 
     onProgress?.({ segments: absorbVisible() });
   }
@@ -378,14 +378,16 @@ async function loadAllSegments(onProgress) {
 
 // Returns an array of { text, seconds, chapter } in playback order, or throws
 // TRANSCRIPT_UNAVAILABLE / TRANSCRIPT_PANEL_BLOCKED (see the top of this file).
-async function collectTranscript({ onProgress } = {}) {
-  const opened = await openTranscriptPanel();
+// `checkActive` may throw to abort (see createPause in core/commentCollector.js).
+async function collectTranscript({ onProgress, checkActive } = {}) {
+  const pause = createPause(checkActive);
+  const opened = await openTranscriptPanel(pause);
   if (!opened) {
     logTranscriptDiagnostics();
     throw new Error(transcriptExistsForVideo() ? TRANSCRIPT_PANEL_BLOCKED : TRANSCRIPT_UNAVAILABLE);
   }
 
-  const segments = await loadAllSegments(onProgress);
+  const segments = await loadAllSegments(onProgress, pause);
   if (segments.length === 0) {
     logTranscriptDiagnostics();
     throw new Error(TRANSCRIPT_PANEL_BLOCKED);

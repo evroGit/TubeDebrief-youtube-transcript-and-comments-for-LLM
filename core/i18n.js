@@ -197,7 +197,7 @@ const UI_STRINGS = {
       'Транскрипт группируется в абзацы: новый абзац с таймкодом [мм:сс] начинается не чаще раза в N секунд. Таймкоды позволяют LLM ссылаться на моменты видео, но занимают место в prompt.',
     labelMaxTranscriptChars: 'Max characters транскрипта',
     hintMaxTranscriptChars:
-      'Транскрипт часового ролика — это примерно 50 000 символов. Если лимит превышен, транскрипт обрезается по границе абзаца с пометкой в тексте.',
+      'Транскрипт часового ролика — это примерно 50 000 символов. Если лимит превышен, транскрипт обрезается по границе слова с пометкой в тексте.',
     labelPromptTemplate: 'Prompt для LLM',
     labelPromptComments: 'Prompt для LLM (комментарии)',
     labelPromptTranscript: 'Prompt для LLM (транскрипт)',
@@ -219,10 +219,13 @@ const UI_STRINGS = {
     statusCollectingTranscript: 'Собираю транскрипт…',
     statusCollectingProgress: (raw, filtered) => `Собрано ${raw} (подходит ${filtered})…`,
     statusNoComments: 'Подходящих комментариев не найдено',
+    statusCommentsNotFound:
+      'Раздел комментариев не найден. Прокрутите страницу вниз, чтобы он загрузился, и нажмите Copy снова.',
     statusNoTranscript: 'У этого видео нет доступного транскрипта',
     statusTranscriptBlocked:
       'Панель транскрипта YouTube не открылась — возможно, клик перехватывает другое расширение. Откройте транскрипт на странице вручную и нажмите Copy снова.',
     noticeTranscriptUnavailable: 'транскрипт недоступен',
+    noticeCommentsUnavailable: 'комментарии недоступны',
     collectedComments: (count) => `${count} комментариев`,
     collectedTranscript: 'транскрипт',
     collectedBoth: (count) => `транскрипт и ${count} комментариев`,
@@ -232,6 +235,9 @@ const UI_STRINGS = {
     statusErrorGeneric: 'Ошибка сбора',
     statusFirstCopy: 'Сначала нажмите Copy',
     statusVideoChanged: 'Это другое видео — нажмите Copy заново',
+    statusVideoChangedWhileCollecting:
+      'Видео сменилось во время сбора — сбор прерван. Нажмите Copy для нового видео.',
+    statusExtensionReloaded: 'Расширение обновилось. Обновите страницу YouTube и нажмите Copy снова.',
     statusOpenYouTube: 'Откройте страницу видео на YouTube',
     statusCopyRunFailed: 'Не удалось запустить сбор. Обновите страницу YouTube и попробуйте снова.',
     statusOpening: 'Открываю…',
@@ -253,7 +259,7 @@ const UI_STRINGS = {
       'The transcript is grouped into paragraphs: a new [mm:ss] paragraph starts at most once every N seconds. Timestamps let the LLM point at moments in the video, but take up room in the prompt.',
     labelMaxTranscriptChars: 'Max transcript characters',
     hintMaxTranscriptChars:
-      "An hour-long video's transcript runs to roughly 50,000 characters. Past the limit the transcript is cut at a paragraph boundary and marked as cut in the text.",
+      "An hour-long video's transcript runs to roughly 50,000 characters. Past the limit the transcript is cut at a word boundary and marked as cut in the text.",
     labelPromptTemplate: 'Prompt for the LLM',
     labelPromptComments: 'Prompt for the LLM (comments)',
     labelPromptTranscript: 'Prompt for the LLM (transcript)',
@@ -275,10 +281,13 @@ const UI_STRINGS = {
     statusCollectingTranscript: 'Collecting the transcript…',
     statusCollectingProgress: (raw, filtered) => `Collected ${raw} (${filtered} match)…`,
     statusNoComments: 'No matching comments found',
+    statusCommentsNotFound:
+      'Comments section not found. Scroll down the page to let it load, then press Copy again.',
     statusNoTranscript: 'No transcript available for this video',
     statusTranscriptBlocked:
       "YouTube's transcript panel didn't open — another extension may be intercepting the click. Open the transcript on the page manually, then press Copy again.",
     noticeTranscriptUnavailable: 'transcript unavailable',
+    noticeCommentsUnavailable: 'comments unavailable',
     collectedComments: (count) => `${count} comments`,
     collectedTranscript: 'the transcript',
     collectedBoth: (count) => `the transcript and ${count} comments`,
@@ -288,6 +297,9 @@ const UI_STRINGS = {
     statusErrorGeneric: 'Collection error',
     statusFirstCopy: 'Click Copy first',
     statusVideoChanged: 'This is a different video — click Copy again',
+    statusVideoChangedWhileCollecting:
+      'The video changed during collection, so it was stopped. Press Copy for the new video.',
+    statusExtensionReloaded: 'The extension was updated. Reload the YouTube page and press Copy again.',
     statusOpenYouTube: 'Open a YouTube video page',
     statusCopyRunFailed: 'Could not start collection. Reload the YouTube page and try again.',
     statusOpening: 'Opening…',
@@ -309,7 +321,7 @@ const UI_STRINGS = {
       'Das Transkript wird in Absätze gruppiert: ein neuer Absatz mit [mm:ss] beginnt höchstens einmal pro N Sekunden. Zeitmarken erlauben der LLM, auf Stellen im Video zu verweisen, brauchen aber Platz im Prompt.',
     labelMaxTranscriptChars: 'Max. Zeichen des Transkripts',
     hintMaxTranscriptChars:
-      'Das Transkript eines einstündigen Videos umfasst etwa 50.000 Zeichen. Über dem Limit wird das Transkript an einer Absatzgrenze gekürzt und im Text als gekürzt markiert.',
+      'Das Transkript eines einstündigen Videos umfasst etwa 50.000 Zeichen. Über dem Limit wird das Transkript an einer Wortgrenze gekürzt und im Text als gekürzt markiert.',
     labelPromptTemplate: 'Prompt für die LLM',
     labelPromptComments: 'Prompt für die LLM (Kommentare)',
     labelPromptTranscript: 'Prompt für die LLM (Transkript)',
@@ -331,10 +343,13 @@ const UI_STRINGS = {
     statusCollectingTranscript: 'Transkript wird gesammelt…',
     statusCollectingProgress: (raw, filtered) => `${raw} gesammelt (${filtered} passend)…`,
     statusNoComments: 'Keine passenden Kommentare gefunden',
+    statusCommentsNotFound:
+      'Kommentarbereich nicht gefunden. Scrolle auf der Seite nach unten, damit er geladen wird, und drücke erneut Copy.',
     statusNoTranscript: 'Für dieses Video ist kein Transkript verfügbar',
     statusTranscriptBlocked:
       'Das Transkript-Panel von YouTube wurde nicht geöffnet — möglicherweise fängt eine andere Erweiterung den Klick ab. Öffne das Transkript auf der Seite manuell und drücke erneut Copy.',
     noticeTranscriptUnavailable: 'Transkript nicht verfügbar',
+    noticeCommentsUnavailable: 'Kommentare nicht verfügbar',
     collectedComments: (count) => `${count} Kommentare`,
     collectedTranscript: 'das Transkript',
     collectedBoth: (count) => `das Transkript und ${count} Kommentare`,
@@ -344,6 +359,9 @@ const UI_STRINGS = {
     statusErrorGeneric: 'Fehler beim Sammeln',
     statusFirstCopy: 'Zuerst auf Copy klicken',
     statusVideoChanged: 'Anderes Video — erneut auf Copy klicken',
+    statusVideoChangedWhileCollecting:
+      'Das Video wurde während des Sammelns gewechselt — abgebrochen. Drücke Copy für das neue Video.',
+    statusExtensionReloaded: 'Die Erweiterung wurde aktualisiert. Lade die YouTube-Seite neu und drücke erneut Copy.',
     statusOpenYouTube: 'Öffne eine YouTube-Video-Seite',
     statusCopyRunFailed: 'Sammeln konnte nicht gestartet werden. YouTube-Seite neu laden und erneut versuchen.',
     statusOpening: 'Öffne…',
