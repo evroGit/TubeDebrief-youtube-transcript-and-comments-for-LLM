@@ -12,7 +12,7 @@ browser.
 
 ## What the extension reads
 
-When you press Copy (in the popup or on the video page), the extension reads the
+When you press Copy or "Copy → …" (in the popup or on the video page), the extension reads the
 following from the YouTube page you are currently viewing:
 
 - the video title and URL;
@@ -28,7 +28,7 @@ reloading the page. Outside video pages (`/watch`) it adds nothing to the page a
 collects nothing. On a video page it adds its buttons and checks the video ID in
 the page address against the one the stored prompt was built from, to know whether
 the "Open in …" buttons apply. It collects the content listed above only when you
-press Copy. It does not collect anything in the background, does not monitor your
+press Copy or "Copy → …". It does not collect anything in the background, does not monitor your
 browsing, and does not track which videos you visit.
 
 ## What is stored, and where
@@ -36,12 +36,13 @@ browsing, and does not track which videos you visit.
 The extension uses `chrome.storage.local`, which stays on your device and is not
 synchronised to a Google account. It holds:
 
-- **Your settings** — content source, filter thresholds, limits, interface
-  language and the prompt templates you have edited.
-- **The most recently built prompt**, together with the video ID it was built
-  from. This exists so that "Open in …" can be used more than once without
+- **Your settings** — content source, comment ranking, filter thresholds, limits,
+  interface language, prompt variant, favourite chat service and the prompt texts
+  you have written yourself.
+- **The most recently built prompt**, together with the video ID and the
+  settings it was built from. This exists so that "Open in …" can be used more than once without
   re-collecting, and so that a prompt is never reused for a different video. It
-  is overwritten on the next Copy.
+  is overwritten by the next collection.
 - **The most recent error message**, so the popup can explain a failure after
   the on-page status text is gone. Only the latest one is kept; no log accumulates.
 
@@ -52,9 +53,10 @@ extension.
 
 The prompt you build goes to exactly two places, both at your request:
 
-1. **Your clipboard**, when you press Copy.
+1. **Your clipboard**, when you press Copy or "Copy → …".
 2. **The chat service you pick** — ChatGPT, Claude, Gemini, Perplexity or
-   DeepSeek — when you press one of the "Open in …" buttons. The extension opens
+   DeepSeek — when you press one of the "Open in …" buttons, or "Copy → …" for
+   the favourite you have chosen in the options. The extension opens
    that service in a tab and pastes the prompt into its input field.
 
 Once text reaches a chat service, it is governed by **that service's own privacy

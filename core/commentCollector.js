@@ -95,9 +95,15 @@ function clickReplyExpanders() {
   return clicked;
 }
 
+// How much more than the prompt can hold is loaded before choosing. Ranking by
+// likes needs something to choose from: stopping at the first maxComments matches
+// would leave the ranking nothing to do but put them in order.
+const CANDIDATE_POOL_FACTOR = 2;
+
 // Scrolls the page to progressively load comments, optionally expanding replies,
-// stopping once the matching comments satisfy maxComments/maxTotalChars, the
-// comment list stops growing, or a hard iteration cap is hit (safety net).
+// stopping once the matching comments satisfy maxComments/maxTotalChars (times
+// CANDIDATE_POOL_FACTOR when likes count), the comment list stops growing, or a
+// hard iteration cap is hit (safety net).
 async function collectComments(settings, { onProgress, checkActive } = {}) {
   const pause = createPause(checkActive);
   const commentsRoot = getCommentsRoot();
@@ -111,6 +117,7 @@ async function collectComments(settings, { onProgress, checkActive } = {}) {
 
   const MAX_ITERATIONS = 60;
   const MAX_NO_GROWTH_ROUNDS = 5;
+  const poolFactor = ranksByLikes(settings) ? CANDIDATE_POOL_FACTOR : 1;
 
   let previousRawCount = -1;
   let noGrowthRounds = 0;
@@ -133,7 +140,10 @@ async function collectComments(settings, { onProgress, checkActive } = {}) {
 
     onProgress?.({ raw: rawComments.length, filtered: applyCommentLimits(candidates, settings).length });
 
-    if (candidates.length >= settings.maxComments || totalChars >= settings.maxTotalChars) {
+    if (
+      candidates.length >= settings.maxComments * poolFactor ||
+      totalChars >= settings.maxTotalChars * poolFactor
+    ) {
       break;
     }
 

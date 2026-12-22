@@ -49,3 +49,17 @@ test('checkActive interrupts collection mid-scroll', async () => {
   await assert.rejects(collectComments(SETTINGS, { checkActive }), /stop/);
   assert.equal(state.scrolls, 3);
 });
+
+test('ranking by likes loads twice as many candidates, ranking by length does not', async () => {
+  for (const [commentRanking, scrolls] of [['length', 2], ['likes', 4], ['balanced', 4]]) {
+    const { state, collectComments } = setup((i) => `${i} comment`);
+    await collectComments({ ...SETTINGS, maxComments: 10, commentRanking });
+    assert.equal(state.scrolls, scrolls, commentRanking);
+  }
+});
+
+test('the larger pool does not raise the scroll cap', async () => {
+  const { state, collectComments } = setup((i) => `${i} comment`, 1);
+  await collectComments({ ...SETTINGS, commentRanking: 'balanced' });
+  assert.equal(state.scrolls, 60);
+});

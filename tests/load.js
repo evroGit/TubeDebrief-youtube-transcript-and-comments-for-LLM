@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.join(__dirname, '..');
 
 function loadScripts(files, globals = {}) {
-  const context = vm.createContext({ console, URL, ...globals });
+  const context = vm.createContext({ console, URL, crypto, ...globals });
   for (const file of files) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file });
   }
@@ -22,4 +22,13 @@ function readManifest() {
   return JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 }
 
-module.exports = { loadScripts, readManifest };
+// chrome.storage's get(): a key, a list of keys, or an object of defaults.
+function readStore(store, query) {
+  const defaults = typeof query === 'object' && !Array.isArray(query) ? query : {};
+  const keys = Array.isArray(query) || typeof query === 'string' ? [].concat(query) : Object.keys(query);
+  return Object.fromEntries(
+    keys.filter((key) => key in store || key in defaults).map((key) => [key, key in store ? store[key] : defaults[key]])
+  );
+}
+
+module.exports = { loadScripts, readManifest, readStore };

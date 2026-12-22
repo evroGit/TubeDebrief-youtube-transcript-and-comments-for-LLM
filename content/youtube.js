@@ -1,10 +1,12 @@
 // Injects "Copy" + per-LLM "Open" buttons on YouTube watch pages.
 // Copy runs the collect -> filter -> build prompt -> copy pipeline once and
 // stores the result; each Open button reuses that stored prompt, so opening
-// several different LLMs never re-runs collection.
+// several different LLMs never re-runs collection. "Copy → <LLM>" is both in one
+// click, for the LLM chosen as the favourite in the options.
 
 const WRAPPER_ID = 'yt-llm-wrapper';
 const COPY_BUTTON_ID = 'yt-llm-copy-button';
+const COPY_OPEN_BUTTON_ID = 'yt-llm-copy-open-button';
 const COPY_CHECK_ID = 'yt-llm-copy-check';
 const STATUS_ID = 'yt-llm-copy-status';
 const OPEN_TARGETS = ['chatgpt', 'claude', 'gemini', 'perplexity', 'deepseek'];
@@ -31,6 +33,9 @@ let uiLanguage = DEFAULT_UI_LANGUAGE;
 
 // The Copy run in progress, as { videoId, promise }, or null.
 let currentRun = null;
+
+// The same for "Copy → <LLM>", which includes a Copy run and the opening.
+let currentCopyOpen = null;
 
 // The video the status line was last written for.
 let statusVideoId = null;
@@ -139,6 +144,13 @@ function createWrapper(lang) {
   copyButton.addEventListener('click', onCopyClick);
   wrapper.appendChild(copyButton);
 
+  // Always created, shown only once a favourite is chosen: see syncCopyOpenButton.
+  const copyOpenButton = document.createElement('button');
+  copyOpenButton.id = COPY_OPEN_BUTTON_ID;
+  copyOpenButton.style.cssText = `${copyButton.style.cssText};display:none;`;
+  copyOpenButton.addEventListener('click', () => onCopyOpenClick(copyOpenButton.dataset.target));
+  wrapper.appendChild(copyOpenButton);
+
   for (const targetKey of OPEN_TARGETS) {
     const label = LLM_TARGETS[targetKey].label;
     const openButton = document.createElement('button');
@@ -156,6 +168,16 @@ function createWrapper(lang) {
   wrapper.appendChild(status);
 
   return wrapper;
+}
+
+function syncCopyOpenButton(targetKey) {
+  const button = document.getElementById(COPY_OPEN_BUTTON_ID);
+  if (!button) return;
+  const target = LLM_TARGETS[targetKey];
+  button.style.display = target ? '' : 'none';
+  if (!target) return;
+  button.dataset.target = targetKey;
+  button.textContent = t(uiLanguage, 'buttonCopyOpen', target.label);
 }
 
 // Reflects whether a prompt has actually been collected for the video
@@ -359,7 +381,7 @@ async function runCopy(videoId) {
     checkActive();
     if (!copied) return await reportFailure(t(lang, 'statusCopyFailed'));
 
-    await saveLastPrompt(prompt, videoInfo.url);
+    await saveLastPrompt(prompt, videoInfo.url, settings);
     await clearLastError();
     await refreshButtonState();
 
@@ -400,12 +422,78 @@ async function onCopyClick() {
   return currentRun.promise;
 }
 
+// Entry point of "Copy → <LLM>", for the page and the popup. As with Copy, a
+// repeated call joins the one in progress, so it can't open a second tab.
+async function onCopyOpenClick(targetKey) {
+  while (currentCopyOpen && currentCopyOpen.videoId !== currentVideoId()) await currentCopyOpen.promise;
+
+  if (!currentCopyOpen) {
+    const videoId = currentVideoId();
+    if (!videoId) return { ok: false, reason: t(uiLanguage, 'statusOpenYouTube') };
+
+    const promise = copyAndOpen(targetKey, videoId).finally(() => {
+      currentCopyOpen = null;
+    });
+    currentCopyOpen = { videoId, promise };
+  }
+  return currentCopyOpen.promise;
+}
+
+// Collects and copies unless an up-to-date prompt is there already, then opens
+// the LLM. Anything that goes wrong is shown and returned, and nothing is opened.
+// Never rejects.
+async function copyAndOpen(targetKey, videoId) {
+  const button = document.getElementById(COPY_OPEN_BUTTON_ID);
+
+  // Nothing is stored as the last error: it would be read as the new video's.
+  const videoChanged = () => {
+    const reason = t(uiLanguage, 'statusVideoChanged');
+    setTemporaryStatus(reason);
+    return { ok: false, reason };
+  };
+
+  try {
+    if (button) button.disabled = true;
+
+    // A plain Copy may be running already. Its prompt will do if the settings
+    // haven't changed since it started, which the check below finds out.
+    if (currentRun?.videoId === videoId) {
+      const joined = await currentRun.promise;
+      if (!joined.ok) return joined;
+    }
+
+    const reusable = await hasReusablePrompt(videoId, await getSettings());
+    if (currentVideoId() !== videoId) return videoChanged();
+    if (!reusable) {
+      const result = await onCopyClick();
+      if (!result.ok) return result;
+      // A run that had copied its prompt before the user moved on is a success
+      // for Copy, but the tab would open over another video.
+      if (currentVideoId() !== videoId) return videoChanged();
+    }
+
+    const opened = await openTarget(targetKey);
+    if (opened.ok) setStatus(t(uiLanguage, 'statusOpening'), false);
+    return opened;
+  } catch (err) {
+    return reportOpenError(err);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function reportOpenError(err) {
+  console.error('[yt-llm] open failed', err);
+  const reason = t(uiLanguage, isContextInvalidated(err) ? 'statusExtensionReloaded' : 'statusErrorGeneric');
+  setStatus(reason, true);
+  return { ok: false, reason };
+}
+
 async function onOpenClick(targetKey) {
   try {
     await openTarget(targetKey);
   } catch (err) {
-    console.error('[yt-llm] open failed', err);
-    setStatus(t(uiLanguage, isContextInvalidated(err) ? 'statusExtensionReloaded' : 'statusErrorGeneric'), true);
+    reportOpenError(err);
   }
 }
 
@@ -413,20 +501,13 @@ async function openTarget(targetKey) {
   const settings = await getSettings();
   const lang = settings.uiLanguage;
   const result = await openLLMTarget(targetKey, location.href);
+  if (result.ok) return result;
 
-  if (!result.ok && result.reason === 'no-text') {
-    const message = t(lang, 'statusFirstCopy');
-    setStatus(message, true);
-    await saveLastError(message);
-  } else if (!result.ok && result.reason === 'stale-video') {
-    const message = t(lang, 'statusVideoChanged');
-    setStatus(message, true);
-    await saveLastError(message);
-  } else if (!result.ok) {
-    const message = t(lang, 'statusErrorGeneric');
-    setStatus(message, true);
-    await saveLastError(message);
-  }
+  const REASON_KEYS = { 'no-text': 'statusFirstCopy', 'stale-video': 'statusVideoChanged' };
+  const message = t(lang, REASON_KEYS[result.reason] || 'statusErrorGeneric');
+  setStatus(message, true);
+  await saveLastError(message);
+  return { ok: false, reason: message };
 }
 
 async function mountButton() {
@@ -443,6 +524,7 @@ async function mountButton() {
     uiLanguage = settings.uiLanguage;
     if (document.getElementById(WRAPPER_ID) || !currentVideoId()) return;
     anchor.appendChild(createWrapper(settings.uiLanguage));
+    syncCopyOpenButton(settings.favoriteLLM);
     // Only reached the first time the wrapper is actually created for this
     // page — cheap, so no need to gate it further.
     await refreshButtonState();
@@ -496,11 +578,22 @@ getSettings()
   })
   .catch(() => {});
 
-// Lets the popup's "Copy" button trigger the same pipeline as the in-page
-// button, without duplicating the collection logic.
+// Unlike the language, the favourite is worth following live: right after it is
+// chosen in the options, the button is looked for in the tab that is already open.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.favoriteLLM) syncCopyOpenButton(changes.favoriteLLM.newValue);
+});
+
+// Lets the popup's buttons trigger the same pipeline as the in-page ones, without
+// duplicating the collection logic. "Copy → <LLM>" in particular has to finish
+// here: the popup may be closed long before the collection is over.
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'run-copy-for-llm') {
     onCopyClick().then((result) => sendResponse?.(result));
+    return true;
+  }
+  if (message?.type === 'run-copy-and-open') {
+    onCopyOpenClick(message.target).then((result) => sendResponse?.(result));
     return true;
   }
 });

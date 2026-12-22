@@ -4,7 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { loadScripts, readManifest } = require('./load.js');
+const { loadScripts, readManifest, readStore } = require('./load.js');
 
 const YOUTUBE = readManifest().content_scripts[0];
 const urlOf = (id) => `https://www.youtube.com/watch?v=${id}`;
@@ -21,6 +21,7 @@ function setup({ url = urlOf('A'), settings = {}, withButton = true } = {}) {
 
   if (withButton) {
     elements['yt-llm-copy-button'] = { disabled: false };
+    elements['yt-llm-copy-open-button'] = { disabled: false, style: {}, dataset: {} };
     elements['yt-llm-copy-status'] = { textContent: '', style: {} };
   }
 
@@ -38,11 +39,11 @@ function setup({ url = urlOf('A'), settings = {}, withButton = true } = {}) {
     },
     storage: {
       local: {
-        get: async (query) =>
-          typeof query === 'string' ? { [query]: store[query] } : { ...query, ...store },
+        get: async (query) => readStore(store, query),
         set: async (values) => Object.assign(store, values),
-        remove: async (key) => delete store[key],
+        remove: async (keys) => [].concat(keys).forEach((key) => delete store[key]),
       },
+      onChanged: { addListener: (listener) => (listeners.storage = listener) },
     },
   };
 
@@ -86,6 +87,11 @@ function setup({ url = urlOf('A'), settings = {}, withButton = true } = {}) {
     button: elements['yt-llm-copy-button'],
     status: elements['yt-llm-copy-status'],
     copy: () => run('onCopyClick()'),
+    copyOpen: (target = 'claude') => run('onCopyOpenClick')(target),
+    copyOpenFromPopup: (target = 'claude') =>
+      new Promise((resolve) => listeners.message({ type: 'run-copy-and-open', target }, {}, resolve)),
+    opened: () => messages.filter((m) => m.type === 'open-llm-tab'),
+    openButton: elements['yt-llm-copy-open-button'],
     // What the popup does: a runtime message with an async response.
     copyFromPopup: () =>
       new Promise((resolve) => listeners.message({ type: 'run-copy-for-llm' }, {}, resolve)),
@@ -268,7 +274,7 @@ test('failed comments keep the transcript that was already collected', async () 
   const result = await page.copy();
   assert.equal(result.ok, true);
   assert.match(result.what, /comments unavailable/);
-  assert.match(page.copied[0], /Ниже транскрипт:\s+\[0:00\] spoken words$/);
+  assert.match(page.copied[0], /Below is the transcript:[\s\S]*<<<BEGIN DATA (\w+)>>>\n\[0:00\] spoken words\n<<<END DATA \1>>>$/);
 });
 
 test('failed comments with nothing else collected are a translated error', async () => {
@@ -357,4 +363,132 @@ test('segments left over from the previous video are not read as the new one\'s'
   go('B');
   show([{ text: 'from B', seconds: 0 }]);
   assert.equal(read(), 'from B');
+});
+
+test('Copy → LLM collects, copies and opens the LLM with the prompt', async () => {
+  for (const start of ['copyOpen', 'copyOpenFromPopup']) {
+    const page = setup();
+    assert.equal((await page[start]()).ok, true);
+    assert.equal(page.copied.length, 1);
+    assert.equal(page.opened().length, 1);
+    assert.equal(page.opened()[0].url, 'https://claude.ai/new');
+    assert.equal(page.opened()[0].text, page.copied[0]);
+    assert.equal(page.openButton.disabled, false);
+  }
+});
+
+test('Copy → LLM opens a collected prompt at once, until a setting that matters changes', async () => {
+  const page = setup();
+  await page.copy();
+  await page.copyOpen('gemini');
+  assert.equal(page.copied.length, 1, 'nothing changed');
+  page.store.favoriteLLM = 'gemini';
+  await page.copyOpen('gemini');
+  assert.equal(page.copied.length, 1, 'the favourite does not affect the prompt');
+  assert.equal(page.opened().length, 2);
+
+  page.store.promptVariant = 'summary';
+  await page.copyOpen('gemini');
+  assert.equal(page.copied.length, 2);
+  assert.equal(page.opened().at(-1).text, page.copied[1]);
+
+  page.navigate('B');
+  await page.copyOpen('gemini');
+  assert.match(page.copied[2], /Video B/);
+  assert.equal(page.opened().length, 4);
+});
+
+test('repeated clicks during collection open one tab', async () => {
+  const page = setup();
+  const hold = page.holdComments();
+  const runs = [page.copyOpen(), page.copyOpen(), page.copyOpenFromPopup()];
+  await hold.reached;
+  assert.equal(page.openButton.disabled, true);
+  runs.push(page.copyOpen());
+  hold.release();
+  for (const result of await Promise.all(runs)) assert.equal(result.ok, true);
+  assert.equal(hold.calls, 1);
+  assert.equal(page.opened().length, 1);
+});
+
+test('Copy → LLM joins a running Copy, but not with settings it was not made for', async () => {
+  for (const [change, runs] of [[{}, 1], [{ maxComments: 7 }, 2]]) {
+    const page = setup();
+    const hold = page.holdComments();
+    const copying = page.copy();
+    await hold.reached;
+    Object.assign(page.store, change);
+    const opening = page.copyOpen();
+    hold.release();
+    await copying;
+    assert.equal((await opening).ok, true);
+    assert.equal(page.copied.length, runs);
+    assert.equal(page.opened().length, 1);
+  }
+});
+
+test('Copy → LLM opens nothing when collecting or copying fails', async () => {
+  const failing = {
+    statusCommentsNotFound: (page) => page.run('collectComments = async () => { throw new Error(COMMENTS_NOT_FOUND); }'),
+    statusNoComments: (page) => page.run('collectComments = async () => []'),
+    statusCopyFailed: (page) => page.run('copyTextToClipboard = async () => false'),
+  };
+  for (const [key, fail] of Object.entries(failing)) {
+    const page = setup({ settings: { contentSource: 'comments' } });
+    fail(page);
+    const result = await page.copyOpen();
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, page.run(`t("en", "${key}")`));
+    assert.equal(page.status.textContent, result.reason);
+    assert.deepEqual(page.opened(), []);
+    assert.equal(page.openButton.disabled, false);
+  }
+});
+
+test('Copy → LLM opens nothing when the video changes, however late', async () => {
+  for (const target of ['B', null]) {
+    const page = setup();
+    const hold = page.holdComments();
+    const running = page.copyOpen();
+    await hold.reached;
+    page.navigate(target);
+    hold.release();
+    assert.equal((await running).reason, page.run('t("en", "statusVideoChangedWhileCollecting")'));
+    assert.deepEqual(page.opened(), []);
+
+    // After the prompt was stored, when Copy itself has already succeeded.
+    const late = setup();
+    const { set } = late.chrome.storage.local;
+    late.chrome.storage.local.set = async (values) => {
+      await set(values);
+      if (values.lastPromptText) late.navigate(target);
+    };
+    const result = await late.copyOpen();
+    assert.equal(result.ok, false);
+    assert.equal(late.status.textContent, result.reason);
+    assert.deepEqual(late.opened(), []);
+  }
+});
+
+test('Copy → LLM outside a video, or after an extension reload, says so', async () => {
+  const home = setup({ url: 'https://www.youtube.com/' });
+  await new Promise(setImmediate);
+  assert.equal((await home.copyOpen()).reason, home.run('t("en", "statusOpenYouTube")'));
+
+  const page = setup();
+  await new Promise(setImmediate);
+  page.chrome.runtime = undefined;
+  page.chrome.storage = undefined;
+  assert.equal((await page.copyOpen()).reason, page.run('t("en", "statusExtensionReloaded")'));
+});
+
+test('the Copy → LLM button follows the favourite', () => {
+  const page = setup();
+  const choose = (newValue) => page.listeners.storage({ favoriteLLM: { newValue } }, 'local');
+  choose('claude');
+  assert.equal(page.openButton.textContent, 'Copy → Claude');
+  assert.equal(page.openButton.dataset.target, 'claude');
+  assert.equal(page.openButton.style.display, '');
+  choose('');
+  assert.equal(page.openButton.style.display, 'none');
 });

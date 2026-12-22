@@ -27,6 +27,8 @@
       "matches": ["https://www.youtube.com/*"],
       "js": [
         "core/i18n.js",
+        "core/prompts.js",
+        "core/legacyPrompts.js",
         "core/storage.js",
         "core/filter.js",
         "core/targets.js",

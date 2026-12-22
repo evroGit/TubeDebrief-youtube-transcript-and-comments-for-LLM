@@ -38,6 +38,10 @@
       min-height: 220px;
       line-height: 1.4;
     }
+    textarea[readonly] {
+      color: #555;
+      background: #f6f6f6;
+    }
     .hint {
       font-size: 12px;
       color: #777;
@@ -114,6 +118,16 @@
     <input type="number" id="maxTotalChars" min="1000" />
   </label>
 
+  <label class="comment-setting">
+    <span data-i18n="labelCommentRanking">Отбор комментариев</span>
+    <select id="commentRanking">
+      <option value="balanced" data-i18n="rankingBalanced">Лайки и длина</option>
+      <option value="likes" data-i18n="rankingLikes">Сначала популярные</option>
+      <option value="length" data-i18n="rankingLength">Сначала длинные</option>
+    </select>
+    <div class="hint" data-i18n="hintCommentRanking"></div>
+  </label>
+
   <div class="row comment-setting">
     <input type="checkbox" id="includeReplies" />
     <label for="includeReplies" style="margin:0;" data-i18n="labelIncludeReplies">Include replies</label>
@@ -132,23 +146,49 @@
   </label>
 
   <label>
-    <!-- Text is set by applyTranslations() from the selected source, not via
+    <span data-i18n="labelPromptVariant">Вариант prompt</span>
+    <select id="promptVariant">
+      <option value="standard" data-i18n="variantStandard">Стандартный</option>
+      <option value="summary" data-i18n="variantSummary">Краткое содержание</option>
+      <option value="notes" data-i18n="variantNotes">Конспект</option>
+      <option value="critique" data-i18n="variantCritique">Критический разбор</option>
+      <option value="factcheck" data-i18n="variantFactcheck">Проверка фактов</option>
+      <option value="custom" data-i18n="variantCustom">Свой</option>
+    </select>
+  </label>
+
+  <label>
+    <!-- Text is set by renderPrompt() from the selected source, not via
          data-i18n, since the key itself changes with the source. -->
     <span id="prompt-label">Prompt для LLM (комментарии)</span>
-    <textarea id="promptTemplate" spellcheck="false" data-source="comments"></textarea>
-    <textarea id="transcriptPromptTemplate" spellcheck="false" data-source="transcript"></textarea>
-    <textarea id="combinedPromptTemplate" spellcheck="false" data-source="both"></textarea>
+    <textarea id="prompt-text" spellcheck="false"></textarea>
     <div class="hint" data-i18n="hintPromptTemplate"></div>
   </label>
 
-  <button id="reset-prompt" class="secondary" type="button" data-i18n="buttonResetPrompt">Восстановить prompt по умолчанию</button>
+  <!-- Text is set by renderPrompt(): it names the variant it goes back to. -->
+  <button id="reset-prompt" class="secondary" type="button"></button>
 
   <hr style="border:none;border-top:1px solid #eee;margin:18px 0;" />
+
+  <label>
+    <span data-i18n="labelFavoriteLLM">Любимая LLM</span>
+    <select id="favoriteLLM">
+      <option value="" data-i18n="favoriteNone">Не выбрана</option>
+      <option value="chatgpt">ChatGPT</option>
+      <option value="claude">Claude</option>
+      <option value="gemini">Gemini</option>
+      <option value="perplexity">Perplexity</option>
+      <option value="deepseek">DeepSeek</option>
+    </select>
+    <div class="hint" data-i18n="hintFavoriteLLM"></div>
+  </label>
 
   <button id="save" data-i18n="buttonSave">Сохранить</button>
   <span id="saved"></span>
 
   <script src="../core/i18n.js"></script>
+  <script src="../core/prompts.js"></script>
+  <script src="../core/legacyPrompts.js"></script>
   <script src="../core/storage.js"></script>
   <script src="options.js"></script>
 </body>

@@ -36,7 +36,7 @@
       gap: 6px;
       margin-bottom: 10px;
     }
-    button#copy-button {
+    button#copy-button, button#copy-open-button {
       width: 100%;
       padding: 8px;
       font-size: 14px;
@@ -48,7 +48,11 @@
       cursor: pointer;
       margin-top: 4px;
     }
-    button#copy-button:disabled {
+    button#copy-open-button {
+      display: none;
+      margin-top: 6px;
+    }
+    button#copy-button:disabled, button#copy-open-button:disabled {
       opacity: 0.6;
       cursor: default;
     }
@@ -106,6 +110,18 @@
     </select>
   </label>
 
+  <label>
+    <span data-i18n="labelPromptVariant">Вариант prompt</span>
+    <select id="promptVariant">
+      <option value="standard" data-i18n="variantStandard">Стандартный</option>
+      <option value="summary" data-i18n="variantSummary">Краткое содержание</option>
+      <option value="notes" data-i18n="variantNotes">Конспект</option>
+      <option value="critique" data-i18n="variantCritique">Критический разбор</option>
+      <option value="factcheck" data-i18n="variantFactcheck">Проверка фактов</option>
+      <option value="custom" data-i18n="variantCustom">Свой</option>
+    </select>
+  </label>
+
   <label class="comment-setting">
     <span data-i18n="labelMinChars">Min length (символов)</span>
     <input type="number" id="minChars" min="0" />
@@ -122,6 +138,7 @@
   </div>
 
   <button id="copy-button"><span data-i18n="buttonCopy">Copy</span><span id="copy-check"> ✓</span></button>
+  <button id="copy-open-button"></button>
 
   <hr />
 
@@ -138,6 +155,8 @@
   <a href="#" id="options-link" data-i18n="linkMoreSettings">Больше настроек</a>
 
   <script src="../core/i18n.js"></script>
+  <script src="../core/prompts.js"></script>
+  <script src="../core/legacyPrompts.js"></script>
   <script src="../core/storage.js"></script>
   <script src="../core/targets.js"></script>
   <script src="../core/openTarget.js"></script>

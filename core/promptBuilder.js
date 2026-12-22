@@ -1,9 +1,11 @@
 // Builds the single large text blob to copy into an LLM chat.
 // `template` is user-editable (options page) and supports placeholders
-// {{videoTitle}}, {{videoUrl}}, {{count}}; the transcript and/or the numbered
-// comment list are always appended after it, since that part is mechanical,
-// not instructional. Label words ("Video:", "Link:", etc.) live inside the
+// {{videoTitle}}, {{videoUrl}}, {{count}}. Everything after it is appended here
+// rather than written into the template, so that it applies to custom prompts
+// too: the timestamp link rule, the note that the collected text is data, then the transcript and/or the
+// numbered comment list between two markers. Label words ("Video:", "Link:", etc.) live inside the
 // per-language template itself (see core/i18n.js), not in this logic.
+// Requires core/i18n.js (t) and core/storage.js (extractVideoId, cleanVideoUrl).
 
 // The replacement is a function because a replacement string has its own syntax:
 // "$$" or "$&" in a video title would be interpreted instead of inserted. All
@@ -129,13 +131,42 @@ function formatComments(comments) {
     .join('\n');
 }
 
+// Comments, captions and titles are written by strangers and may contain
+// instructions aimed at the LLM. The collected text is wrapped in markers whose
+// id is random and new for every prompt: a comment is written before the prompt
+// exists, so it cannot contain the right id and pass itself off as the end of
+// the data.
+function createBoundaryId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function wrapUntrusted(text, boundaryId) {
+  return `<<<BEGIN DATA ${boundaryId}>>>\n${text}\n<<<END DATA ${boundaryId}>>>`;
+}
+
+// The title is the one piece of foreign text that sits outside the markers, in
+// the middle of the template. On a single line it cannot pose as a paragraph of
+// instructions of its own.
+function toSingleLine(text) {
+  return (text || '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+}
+
+// Checked on the finished text, not on the settings alone: a transcript can lack
+// timestamps for other reasons too. Captions are single-line, so a line can only
+// start like this if formatTranscript put the timestamp there.
+function hasTimestamps(transcriptText, settings) {
+  return settings.transcriptTimestampInterval > 0 && /^\[\d+(:\d{2}){1,2}\] /m.test(transcriptText);
+}
+
 // `parts` is { transcript: segments|null, comments: array }. Section headers are
 // only added when both are present — with a single source the template's own
-// closing line ("Below is the transcript:") already introduces it, so a
-// comments-only prompt stays byte-identical to what this built before.
-function buildPrompt(parts, videoInfo, template, settings, lang) {
+// closing line ("Below is the transcript:") already introduces it.
+// `boundaryId` is only passed by tests.
+function buildPrompt(parts, videoInfo, template, settings, lang, boundaryId = createBoundaryId()) {
   const comments = parts.comments || [];
-  const header = fillPromptTemplate(template, comments, videoInfo).trim();
+  const info = { title: toSingleLine(videoInfo?.title), url: cleanVideoUrl(videoInfo?.url) };
+  const header = fillPromptTemplate(template, comments, info).trim();
 
   const transcriptText = parts.transcript ? formatTranscript(parts.transcript, settings, lang) : '';
   const useSectionHeaders = Boolean(transcriptText) && comments.length > 0;
@@ -149,5 +180,14 @@ function buildPrompt(parts, videoInfo, template, settings, lang) {
     blocks.push(useSectionHeaders ? `${t(lang, 'sectionComments', comments.length)}\n${list}` : list);
   }
 
-  return [header, ...blocks].join('\n\n');
+  const linkable = extractVideoId(info.url) && hasTimestamps(transcriptText, settings);
+
+  return [
+    header,
+    linkable && t(lang, 'promptTimestampLinks', info.url),
+    t(lang, 'promptDataNote', boundaryId),
+    wrapUntrusted(blocks.join('\n\n'), boundaryId),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
